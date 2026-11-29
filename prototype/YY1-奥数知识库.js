@@ -1,0 +1,40 @@
+window.olympiadKnowledge = [
+  {group:'计算模块', topics:['分数四则运算','小数与百分数','混合运算','分数裂项','巧算与凑整']},
+  {group:'计数模块', topics:['容斥原理','排列组合','枚举法','抽屉原理','概率']},
+  {group:'应用题模块', topics:['平均数','工程问题','行程问题','最优化','比例应用题','浓度问题','盈亏问题','和差倍问题']},
+  {group:'几何模块', topics:['三角形面积','面积比','圆','图形计数','等积变换','几何最值']},
+  {group:'数论模块', topics:['整除','位值原理','数字性质','余数','质数与合数']},
+  {group:'数与计算', topics:['比例','用字母表示数','数列规律','位值原理']}
+];
+
+window.yy1MethodTags = {
+  1:'比与比例',2:'逆推还原',3:'等可能概率',4:'平均数还原总量',5:'容斥原理',
+  6:'数位枚举',7:'图形规律与间隔',8:'整除与分类计数',9:'构造与最优性证明',
+  10:'工程效率与整数限制',11:'同高面积比与割补',12:'相遇时间与总路程',
+  13:'运算顺序',14:'乘法分配律',15:'分数裂项',16:'分步巧算',
+  17:'方案逐一比较',18:'速度差',19:'同高面积比',20:'数位差与整除'
+};
+
+// Every mathematical expression below is presentation MathML. Text contains no formula tokens.
+window.yy1Solutions = {
+  1:{answer:'<math><mrow><mn>5</mn><mo>:</mo><mn>2</mn></mrow></math>',steps:[['把等式两边同除以对应系数，得到两数之比。','<math><mrow><mi>x</mi><mo>:</mo><mi>y</mi><mo>=</mo><mn>5</mn><mo>:</mo><mn>2</mn></mrow></math>']]},
+  2:{answer:'<math><mrow><mn>80</mn><mo>+</mo><mi>b</mi></mrow></math> 元',steps:[['原价等于现价加降价金额。','<math><mrow><mn>80</mn><mo>+</mo><mi>b</mi></mrow></math>']]},
+  3:{answer:'<math><mn>3</mn></math> 个',steps:[['用红球数除以目标概率，先求加入后的球总数。','<math><mrow><mn>4</mn><mo>÷</mo><mfrac><mn>1</mn><mn>3</mn></mfrac><mo>=</mo><mn>12</mn></mrow></math>'],['减去原有红球和黄球。','<math><mrow><mn>12</mn><mo>−</mo><mn>4</mn><mo>−</mo><mn>5</mn><mo>=</mo><mn>3</mn></mrow></math>']]},
+  4:{answer:'<math><mn>95</mn></math> 分',steps:[['先求语文与英语的总分，再从三科总分中扣除。','<math><mrow><mn>279</mn><mo>−</mo><mn>92</mn><mo>×</mo><mn>2</mn><mo>=</mo><mn>95</mn></mrow></math>']]},
+  5:{answer:'<math><mn>6</mn></math> 人',steps:[['至少学一项的人数是总人数减去两项都不学的人数，再用容斥原理求交集。','<math><mrow><mn>16</mn><mo>+</mo><mn>12</mn><mo>−</mo><mo>(</mo><mn>25</mn><mo>−</mo><mn>3</mn><mo>)</mo><mo>=</mo><mn>6</mn></mrow></math>']]},
+  6:{answer:'<math><mn>103</mn></math>',steps:[['要使三位数最小，百位取最小的非零数字，十位取零，剩余数字放个位。','<math><mrow><mn>1</mn><mo>+</mo><mn>0</mn><mo>+</mo><mn>3</mn><mo>=</mo><mn>4</mn></mrow></math>']]},
+  7:{answer:'第 <math><mn>41</mn></math> 个',steps:[['从图中数出前四个方框的点数，每增加一个方框就多四个点。','<math><mrow><mn>1</mn><mo>,</mo><mn>5</mn><mo>,</mo><mn>9</mn><mo>,</mo><mn>13</mn></mrow></math>'],['从第一个方框增加到目标点数，共需增加四十次，因此目标是第四十一次出现的方框。','<math><mrow><mo>(</mo><mn>161</mn><mo>−</mo><mn>1</mn><mo>)</mo><mo>÷</mo><mn>4</mn><mo>+</mo><mn>1</mn><mo>=</mo><mn>41</mn></mrow></math>']]},
+  8:{answer:'<math><mn>16</mn></math> 个',steps:[['十位有四种可能，千位随之确定。','<math><mrow><mi>b</mi><mo>∈</mo><mo>{</mo><mn>1</mn><mo>,</mo><mn>2</mn><mo>,</mo><mn>3</mn><mo>,</mo><mn>4</mn><mo>}</mo></mrow></math>'],['千位与十位数字之和是三的倍数，个位只能取四个三的倍数，因此共有十六个。','<math><mrow><mn>4</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>16</mn></mrow></math>']]},
+  9:{answer:'待复核',steps:[['可先比较方格排布与错列排布，但“最多”需要证明无法放入更多圆片。',null]],review:true,reviewReason:'圆片最密排布的上界尚未证明'},
+  10:{answer:'<math><mn>11</mn></math> 天',steps:[['把工程总量看作一份。甲乙一直工作，三人都做时完成得最快，因此完成天数只能在以下范围。','<math><mrow><mn>12</mn><mo>&lt;</mo><mi>t</mi><mo>&lt;</mo><mn>17</mn></mrow></math>'],['甲乙每天合做的部分乘以总天数，再从整份工作中扣除，所得必须恰好是丙工作整数天的工作量。逐个检查范围内的整数天数，只有一种符合。','<math><mrow><mi>t</mi><mo>=</mo><mn>15</mn><mo>,</mo><mfrac><mn>15</mn><mn>36</mn></mfrac><mo>+</mo><mfrac><mn>15</mn><mn>30</mn></mfrac><mo>+</mo><mfrac><mn>4</mn><mn>48</mn></mfrac><mo>=</mo><mn>1</mn></mrow></math>'],['丙工作了四天，所以休息天数为总天数减四天。','<math><mrow><mn>15</mn><mo>−</mo><mn>4</mn><mo>=</mo><mn>11</mn></mrow></math>']]},
+  11:{answer:'<math><mn>14</mn></math> 平方厘米',steps:[['按同高三角形面积之比等于底边之比，分别求阴影周围三块面积。','<math><mrow><msub><mi>S</mi><mi>ADE</mi></msub><mo>=</mo><mn>6</mn><mo>,</mo><msub><mi>S</mi><mi>BDF</mi></msub><mo>=</mo><mn>12</mn><mo>,</mo><msub><mi>S</mi><mi>CEF</mi></msub><mo>=</mo><mn>16</mn></mrow></math>'],['用大三角形面积减去三块空白面积。','<math><mrow><mn>48</mn><mo>−</mo><mn>6</mn><mo>−</mo><mn>12</mn><mo>−</mo><mn>16</mn><mo>=</mo><mn>14</mn></mrow></math>']]},
+  12:{answer:'<math><mn>25</mn></math> 千米',steps:[['先求两人相遇所需时间；狗始终跑了同样长的时间。','<math><mrow><mn>30</mn><mo>÷</mo><mo>(</mo><mn>3.5</mn><mo>+</mo><mn>2.5</mn><mo>)</mo><mo>=</mo><mn>5</mn></mrow></math>'],['再用狗的速度乘时间。','<math><mrow><mn>5</mn><mo>×</mo><mn>5</mn><mo>=</mo><mn>25</mn></mrow></math>']]},
+  13:{answer:'<math><mfrac><mn>2</mn><mn>3</mn></mfrac></math>',steps:[['先算乘除，再合并同分母分数。','<math><mrow><mfrac><mn>1</mn><mn>15</mn></mfrac><mo>+</mo><mfrac><mn>4</mn><mn>15</mn></mfrac><mo>+</mo><mfrac><mn>5</mn><mn>15</mn></mfrac><mo>=</mo><mfrac><mn>2</mn><mn>3</mn></mfrac></mrow></math>']]},
+  14:{answer:'<math><mn>12.5</mn></math>',steps:[['把百分数和带分数都化为同一个乘数，运用乘法分配律。','<math><mrow><mo>(</mo><mn>6.37</mn><mo>+</mo><mn>4.63</mn><mo>−</mo><mn>1</mn><mo>)</mo><mo>×</mo><mn>1.25</mn><mo>=</mo><mn>12.5</mn></mrow></math>']]},
+  15:{answer:'<math><mrow><mn>49</mn><mfrac><mn>3</mn><mn>8</mn></mfrac></mrow></math>',steps:[['整数部分相加，分数部分按裂项求和。','<math><mrow><mn>1</mn><mo>+</mo><mn>3</mn><mo>+</mo><mn>5</mn><mo>+</mo><mn>7</mn><mo>+</mo><mn>9</mn><mo>+</mo><mn>11</mn><mo>+</mo><mn>13</mn><mo>=</mo><mn>49</mn></mrow></math>'],['分数部分首尾相消。','<math><mrow><mfrac><mn>1</mn><mn>2</mn></mfrac><mo>−</mo><mfrac><mn>1</mn><mn>8</mn></mfrac><mo>=</mo><mfrac><mn>3</mn><mn>8</mn></mfrac></mrow></math>']]},
+  16:{answer:'<math><mn>7</mn></math>',steps:[['先处理最里面的括号，再计算左侧方括号这一部分。','<math><mrow><mn>0.875</mn><mo>−</mo><mfrac><mn>3</mn><mn>4</mn></mfrac><mo>=</mo><mfrac><mn>1</mn><mn>8</mn></mfrac><mo>,</mo><mo>[</mo><mn>32</mn><mo>+</mo><mn>4</mn><mo>÷</mo><mfrac><mn>1</mn><mn>8</mn></mfrac><mo>]</mo><mo>×</mo><mn>0.0625</mn><mo>=</mo><mn>4</mn></mrow></math>'],['右侧分数相加后再除，得到另一部分。','<math><mrow><mo>(</mo><mfrac><mn>1</mn><mn>371</mn></mfrac><mo>+</mo><mfrac><mn>15</mn><mn>53</mn></mfrac><mo>)</mo><mo>÷</mo><mfrac><mn>2</mn><mn>21</mn></mfrac><mo>=</mo><mn>3</mn></mrow></math>'],['两部分相加。','<math><mrow><mn>4</mn><mo>+</mo><mn>3</mn><mo>=</mo><mn>7</mn></mrow></math>']]},
+  17:{answer:'支付宝支付',steps:[['先求商品原价。','<math><mrow><mn>8</mn><mo>×</mo><mn>32</mn><mo>=</mo><mn>256</mn></mrow></math>'],['分别比较三种方式的实付金额。','<math><mrow><mn>181</mn><mo>,</mo><mn>184.5</mn><mo>,</mo><mn>179.2</mn></mrow></math>'],['最小的是支付宝支付金额，因此信用卡不是最划算的方式。',null]]},
+  18:{answer:'<math><mn>144</mn></math> 千米',steps:[['甲与乙、甲与丙分别相向而行，两组每小时合走的路程不同。甲遇到乙时，甲丙两人还差的路程，正好是甲丙合走一小时的路程。','<math><mrow><mo>(</mo><mn>10</mn><mo>+</mo><mn>8</mn><mo>)</mo><mo>−</mo><mo>(</mo><mn>10</mn><mo>+</mo><mn>6</mn><mo>)</mo><mo>=</mo><mn>2</mn></mrow></math>'],['每小时两组相差两千米，积累到甲丙一小时合走的十六千米，需要八小时。','<math><mrow><mn>16</mn><mo>÷</mo><mn>2</mn><mo>=</mo><mn>8</mn></mrow></math>'],['用甲乙相遇的时间乘合走速度，得到两地距离。','<math><mrow><mn>8</mn><mo>×</mo><mn>18</mn><mo>=</mo><mn>144</mn></mrow></math>']]},
+  19:{answer:'<math><mn>7</mn></math> 倍',steps:[['题干给出三条边上的三等分关系。连接相应顶点与边上点，用同高三角形面积比求交点在连线上的分段比。','<math><mrow><mi>AG</mi><mo>:</mo><mi>GE</mi><mo>=</mo><mn>3</mn><mo>:</mo><mn>4</mn><mo>,</mo><mi>AH</mi><mo>:</mo><mi>HE</mi><mo>=</mo><mn>6</mn><mo>:</mo><mn>1</mn></mrow></math>'],['因此两交点之间的一段占整条连线的相应份数。再按同底与同高面积比计算中心三角形。','<math><mrow><mi>GH</mi><mo>:</mo><mi>AE</mi><mo>=</mo><mn>3</mn><mo>:</mo><mn>7</mn><mo>,</mo><mfrac><msub><mi>S</mi><mi>AEI</mi></msub><msub><mi>S</mi><mi>ABC</mi></msub></mfrac><mo>=</mo><mfrac><mn>1</mn><mn>3</mn></mfrac></mrow></math>'],['两个面积比相乘，得到阴影与整体的关系。','<math><mrow><mfrac><msub><mi>S</mi><mi>GHI</mi></msub><msub><mi>S</mi><mi>ABC</mi></msub></mfrac><mo>=</mo><mfrac><mn>3</mn><mn>7</mn></mfrac><mo>×</mo><mfrac><mn>1</mn><mn>3</mn></mfrac><mo>=</mo><mfrac><mn>1</mn><mn>7</mn></mfrac></mrow></math>']]},
+  20:{answer:'（1）<math><mn>5</mn></math>；（3）<math><mrow><mn>208</mn><mo>,</mo><mn>508</mn><mo>,</mo><mn>808</mn></mrow></math>',steps:[['交换百位与个位后，两数之差是两位数字之差的固定倍数，所以函数值总是整数。','<math><mrow><mo>|</mo><mi>m</mi><mo>−</mo><mi>m′</mi><mo>|</mo><mo>=</mo><mn>99</mn><mo>|</mo><mi>a</mi><mo>−</mo><mi>b</mi><mo>|</mo></mrow></math>'],['代入第一问与第三问的条件，筛选符合整除条件的数。','<math><mrow><mi>T</mi><mo>(</mo><mn>308</mn><mo>)</mo><mo>=</mo><mn>5</mn><mo>;</mo><mi>x</mi><mo>∈</mo><mo>{</mo><mn>0</mn><mo>,</mo><mn>3</mn><mo>,</mo><mn>6</mn><mo>}</mo></mrow></math>']]}
+};

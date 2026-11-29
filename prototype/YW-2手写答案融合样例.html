@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YW-2 · 手写答案融合录入样例</title>
+<style>
+:root{--green:#203a32;--ink:#173c50;--paper:#f7f5ef;--line:#e4dfd3;--pink:#9c536c}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.75 "Microsoft YaHei",sans-serif}.shell{max-width:1160px;margin:auto;padding:30px 24px 70px}h1{font:36px Georgia,"Songti SC",serif;margin:0}h2{font:24px Georgia,"Songti SC",serif;margin:0 0 8px}.lead{color:#657984;margin:8px 0 22px}.bar,.card{background:#fffefa;border:1px solid var(--line);border-radius:12px;padding:20px;margin:14px 0}.bar{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.bar b{color:var(--green)}.count{font-size:25px;font-weight:700;color:var(--green)}.filter{margin-left:auto}button{font:inherit;cursor:pointer;border:1px solid #cdd5cd;background:#fff;color:var(--green);padding:7px 13px;border-radius:7px}button.active{background:var(--green);color:#fff}.card{padding:24px}.topline{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.num{background:var(--green);color:white;border-radius:50%;width:31px;height:31px;display:inline-grid;place-items:center;font-weight:700}.pill{font-size:12px;padding:4px 8px;border-radius:5px;background:#f4edf0;color:var(--pink)}.ok{background:#eaf2e8;color:#31584b}.review{background:#fff0d9;color:#91651c}.summary{font-size:17px;margin:17px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:13px}.pane{background:#f8f7f2;border:1px solid var(--line);border-radius:8px;padding:13px 16px}.pane strong{font-size:13px;color:#667a7b}.pane p{margin:5px 0 0}.final{border-left:4px solid #527565;background:#f1f5eb;padding:13px 16px;margin-top:14px}.final strong{display:block;font-size:13px;color:#31584b}.final .value{font-size:20px}.steps{padding:14px 2px 1px}.steps p{margin:7px 0}.steps math,.value math{font-family:"Times New Roman",serif;font-style:normal}.steps math mi,.value math mi{font-style:italic}details{margin-top:15px;border-top:1px solid var(--line);padding-top:12px}summary{cursor:pointer;color:#31584b;font-weight:600}details img{display:block;width:100%;height:auto;margin-top:12px;border:1px solid var(--line)}.note{background:#fff7e8;border:1px solid #ead7a9;padding:14px 16px;border-radius:8px}.small{font-size:13px;color:#657984}.hide{display:none}@media(max-width:700px){.shell{padding:18px 12px}.grid{grid-template-columns:1fr}.filter{margin-left:0}}
+</style>
+<style>
+.shell{max-width:1220px;margin:28px auto 55px;padding:0 12px}.head,.q{background:#fffefa;border:1px solid var(--line);border-radius:12px;padding:22px;margin:16px 0}.head h1{font:36px Georgia,"Songti SC",serif;margin:7px 0}.head p{margin:8px 0}.meta{font-size:13px;color:var(--pink)}.q h3{font:19px/1.9 Georgia,"Songti SC",serif;font-weight:500;margin:8px 0 12px}.q .topline{margin-bottom:8px}.q .num{width:30px;height:30px}.q .pill{display:inline-block;color:var(--pink);border:1px solid #ead7de;background:#fff8fa;border-radius:5px;padding:4px 8px;font-size:12px}.q .pill.ok{color:#31584b;background:#edf4ea;border-color:#d5e4d3}.q .steps{background:#f7f5ef;border:1px solid var(--line);border-radius:9px;padding:14px 16px;margin:14px 0}.q .steps strong{display:block;margin-bottom:7px}.q .final{margin:0;background:#f7f5ef;border:1px solid var(--line);border-radius:9px;padding:14px 16px}.q .final strong{display:inline-block;color:#173c50;font-size:15px;margin-right:15px}.q .final .value{display:inline-block;font-size:18px}.q details{margin:14px 0;border-top:1px solid #eee4d7;padding-top:12px}.q .diagram{max-width:420px;background:#fff;border:1px solid #ece6dc;border-radius:8px;padding:12px;margin:14px 0}.q .diagram img,.q .diagram svg{display:block;width:100%;height:auto;border:0;margin:0}.q .diagram svg text{font:italic 17px "Times New Roman",serif;fill:#203a32}.q table{border-collapse:collapse;max-width:100%;font-size:13px;background:#fff;margin:14px 0}.q th,.q td{border:1px solid #8b9a95;text-align:center;padding:7px 12px}.q .mathline{font:21px "Times New Roman",serif;margin:11px 0}.q .mathline math,.q h3 math{font-family:"Times New Roman",serif;font-style:normal}.q .mathline mi,.q h3 mi{font-style:italic}.q .actions{margin-top:15px}.q .actions button{margin-right:6px}.q .actions .primary{background:#31584b;color:#fff;border-color:#31584b}.q .provenance{font-size:13px;color:#657984}.q .provenance p{margin:7px 0}.head .note{margin:12px 0 0;background:#fff4db;color:#755e2c;border:1px solid #ead7a7}.q .summary{margin:0}.q .formula{font:22px "Times New Roman",serif}.q .formula math{font-family:"Times New Roman",serif}.q .qimage{width:min(100%,760px)}@media(max-width:760px){.shell{margin:12px}.head h1{font-size:30px}.q h3{font-size:17px}}
+.q math{font-size:1em;font-family:"Times New Roman",serif}.q math mfrac{math-style:normal}.q math mfrac>*{math-depth:0;font-size:1em}.q math mn,.q math mo{font-style:normal}.q math mi{font-style:italic}.batch-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:15px 0 3px}.batch-actions .primary{background:#31584b;color:#fff;border-color:#31584b}.batch-state{font-size:13px;color:#657984}.q .value{max-width:100%}.q[data-status="已入库"] .entry-state{color:#31584b}.entry-state{font-size:13px;color:#9c536c;margin-left:5px}
+</style>
+</head>
+<body><main class="shell">
+<header class="head"><div class="meta">题库录入样例 · 五年级秋季刷题 6-YW-2 · 来源 YW</div><h1>完整试卷录入结果</h1><p>16 个录入条目（计算题含 6 小题） · 满分 100 分 · 五年级 · 题目 PDF 与手写解析 PDF 配对</p><div class="note">题干按原卷完整展示。手写解析只参与答案与解析的生成；原卷图像默认收起，点击后才展开核对。生成的答案需教师确认。</div><div class="batch-actions"><button id="bulkImport" class="primary" type="button">一键导入本批全部（16）</button><button id="exportImported" type="button">导出已入库 JSON</button><span id="batchState" class="batch-state" aria-live="polite">本批尚未入库</span></div></header>
+<div id="list"></div>
+</main>
+<script>
+const M=x=>`<math xmlns="http://www.w3.org/1998/Math/MathML" display="inline"><mrow>${x}</mrow></math>`;
+const N=x=>`<mn>${x}</mn>`, I=x=>`<mi>${x}</mi>`, O=x=>`<mo>${x}</mo>`, F=(a,b)=>`<mfrac><mrow>${a}</mrow><mrow>${b}</mrow></mfrac>`;
+const eq=(a,b)=>M(a+O('=')+b), result=x=>M(x);
+const data=[
+{n:1,topic:'数论 · 余数',difficulty:'较易',brief:'求一个八位数除以八的余数。',hand:'红笔只取末三位来求余数。',check:'末三位除以八余四，原数余数同样为四。',ans:result(N(4)),steps:`只需看末三位。${eq(N(804),N(8)+O('×')+N(100)+O('+')+N(4))}，所以余数为${result(N(4))}。`},
+{n:2,topic:'应用题 · 量率对应',difficulty:'较易',brief:'已知某长度比目标长度少百分之二十，求目标长度。',hand:'红笔以现有长度除以剩余百分比。',check:'代回后恰好得到题干中的长度。',ans:result(N(375)+O('米')),steps:`现有长度占目标长度的${result(N(80)+O('%'))}。${eq(N(300)+O('÷')+N(80)+O('%'),N(375))}。`},
+{n:3,topic:'几何 · 一半模型',difficulty:'中档',brief:'长方形的两条对边中点连线与左边一点构成阴影三角形，求空白与阴影的面积比。',hand:'红笔先认出半个长方形，再取这一半的二分之一。',check:'阴影三角形以两中点连线为底，高为半个长方形的宽；面积为整个长方形的四分之一。',ans:result(N(3)+O(':')+N(1)),steps:`阴影面积占长方形的${result(F(N(1),N(4)))}，空白占${result(F(N(3),N(4)))}，故${eq(I('空白')+O(':')+I('阴影'),N(3)+O(':')+N(1))}。`},
+{n:4,topic:'应用题 · 比例',difficulty:'较易',brief:'减数与差的比为三比五，求减数占被减数的百分比。',hand:'红笔把被减数看作三份加五份。',check:'减数三份、被减数八份。',ans:result(N(37.5)+O('%')),steps:`被减数共${result(N(3)+O('+')+N(5)+O('=')+N(8))}份，${eq(F(N(3),N(8))+O('×')+N(100)+O('%'),N(37.5)+O('%'))}。`},
+{n:5,topic:'行程 · 复合比',difficulty:'中档',brief:'甲走的路程比乙多三分之二，乙用时比甲少三分之一，求两人的速度比。',hand:'红笔先列路程比、时间比，再作比的除法。',check:'路程比为五比三，时间比为三比二，所得速度比为十比九。',ans:result(N(10)+O(':')+N(9)),steps:`路程比为${result(N(5)+O(':')+N(3))}，时间比为${result(N(3)+O(':')+N(2))}。${eq(I('甲速')+O(':')+I('乙速'),F(N(5),N(3))+O(':')+F(N(3),N(2))+O('=')+N(10)+O(':')+N(9))}。`},
+{n:6,topic:'平均数',difficulty:'较易',brief:'甲、乙平均分为字母所表示的分数，丙比这一平均分高十三分，丁低三分，求四人平均分。',hand:'红笔把四人成绩相加后除以四。',check:'总分为四倍原平均分再加十分。',ans:result(I('a')+O('+')+N(2.5)),steps:`甲乙合计${result(N(2)+I('a'))}，丙为${result(I('a')+O('+')+N(13))}，丁为${result(I('a')+O('−')+N(3))}。四人平均分为${result(F(N(4)+I('a')+O('+')+N(10),N(4))+O('=')+I('a')+O('+')+N(2.5))}。`},
+{n:7,topic:'行程 · 多人相遇',difficulty:'较难',brief:'两人同向步行，第三人从对面骑车，两个相遇时刻相差半小时，求骑车全程时间。',hand:'红笔由两次相遇的时间差推出全程，再求骑车时间。',check:'独立列式得到全程一百二十千米。',ans:result(N(12)+O('小时')),steps:`骑车速度为${result(N(10)+O('千米/小时'))}。两次相遇时间分别是${result(F(I('路程'),N(16)))}与${result(F(I('路程'),N(15)))}。${eq(I('路程')+O('×')+O('(')+F(N(1),N(15))+O('−')+F(N(1),N(16))+O(')'),F(N(1),N(2)))}，所以全程${result(N(120)+O('千米'))}，骑车需${result(N(120)+O('÷')+N(10)+O('=')+N(12)+O('小时'))}。`},
+{n:8,topic:'工程 · 工作量',difficulty:'中档',brief:'甲乙合作，中途甲退出，乙再单独做五天；按完成工作量分配工程款。',hand:'红笔用“乙始终工作”求总工期，再算甲的工作份额。',check:'两人合作九天，甲完成全工程十分之三。',ans:result(N(2700)+O('元')),steps:`乙单做最后五天完成${result(F(N(1),N(4)))}，前段合做完成${result(F(N(3),N(4)))}。合做效率为${result(F(N(1),N(30))+O('+')+F(N(1),N(20))+O('=')+F(N(1),N(12)))}，故合做${result(N(9)+O('天'))}。甲完成${result(N(9)+O('÷')+N(30)+O('=')+F(N(3),N(10)))}，得款${result(N(9000)+O('×')+F(N(3),N(10))+O('=')+N(2700)+O('元'))}。`},
+{n:9,topic:'几何 · 容斥与扇形',difficulty:'较难',brief:'正方形内有同心的两条四分之一圆弧，求两块阴影面积之差。',hand:'红笔用两扇形面积与正方形面积作容斥。',check:'按图中阴影位置核对后，符号与手写结论一致。',ans:result(N(13)+I('π')+O('−')+N(36)),steps:`两个四分之一圆的面积分别为${result(N(4)+I('π'))}和${result(N(9)+I('π'))}，正方形面积为${result(N(36))}。按原图的阴影划分，${eq(I('S₁')+O('−')+I('S₂'),N(4)+I('π')+O('+')+N(9)+I('π')+O('−')+N(36)+O('=')+N(13)+I('π')+O('−')+N(36))}。`},
+{n:10,topic:'计数 · 分类讨论',difficulty:'较难',brief:'三人六轮竞赛，每轮名次分值固定；根据三人的总分与部分轮次，求小婷第三名次数。',hand:'红笔先用总分求每轮分值，再逐轮填回表格。',check:'每轮三人合得八分；第一名五分、第二名二分、第三名一分；小婷两轮第三。',ans:result(N(2)+O('轮')),steps:`三人总分为${result(N(27)+O('+')+N(11)+O('+')+N(10)+O('=')+N(48))}，每轮合得${result(N(8)+O('分'))}。结合第一名至少出现两次且最高总分为${result(N(27))}，分值只能为${result(N(5)+O('、')+N(2)+O('、')+N(1))}。小婷有四轮第二名、两轮第三名，得分${result(N(4)+O('×')+N(2)+O('+')+N(2)+O('×')+N(1)+O('=')+N(10))}。`},
+{n:11,topic:'计算 · 分数小数混合运算',difficulty:'中档',brief:'六道分数、小数、百分数计算题；原式中的分数版式以原卷为准。',hand:'红笔采用乘法分配律、分小互化、提取公因数等方法。',check:'六小题均用 SymPy 有理数重新计算，和红笔结果一致。',ans:result(N(2)+F(N(4),N(5))+O('；')+N(5)+F(N(1),N(4))+O('；')+F(N(2000),N(301))+O('；')+N(4.755)+O('；')+F(N(34),N(39))+O('；')+F(N(1711),N(45))),steps:`六小题依次为：${result(F(N(14),N(5)))}、${result(F(N(21),N(4)))}、${result(F(N(2000),N(301)))}、${result(F(N(951),N(200)))}、${result(F(N(34),N(39)))}、${result(F(N(1711),N(45)))}。其中第五小题提取公因数后，括号内为${result(F(N(26),N(9))+O('−')+F(N(7),N(29))+O('−')+F(N(22),N(29))+O('=')+F(N(17),N(9)))}，再乘${result(F(N(6),N(13)))}，得到${result(F(N(34),N(39)))}。`},
+{n:12,topic:'应用题 · 还原问题',difficulty:'中档',brief:'四人共有玻璃球，依次转给下一人，最后四人颗数相等，求各自原有数量。',hand:'红笔先求最后每人五十颗，再逆向还原四人的变化。',check:'四个原数相加为二百；按题目依次转移后均为五十。',ans:result(N(72)+O('、')+N(60)+O('、')+N(46)+O('、')+N(22)+O('颗')),steps:`最后每人有${result(N(200)+O('÷')+N(4)+O('=')+N(50)+O('颗'))}。逆推：甲原有${result(N(50)+O('−')+N(4)+O('+')+N(26)+O('=')+N(72))}颗；乙原有${result(N(50)+O('+')+N(36)+O('−')+N(26)+O('=')+N(60))}颗；丙原有${result(N(50)+O('+')+N(32)+O('−')+N(36)+O('=')+N(46))}颗；丁原有${result(N(50)+O('+')+N(4)+O('−')+N(32)+O('=')+N(22))}颗。`},
+{n:13,topic:'应用题 · 配套问题',difficulty:'中档',brief:'工人分别加工大、小齿轮，按一大配两小组成套，求两组人数。',hand:'红笔设大齿轮组人数，用配套数量列方程。',check:'二十人每日做三百二十个大齿轮，六十四人每日做六百四十个小齿轮，恰好配套。',ans:result(N(20)+O('人，')+N(64)+O('人')),steps:`设加工大齿轮的有${result(I('x'))}人，加工小齿轮的有${result(N(84)+O('−')+I('x'))}人。${eq(N(2)+O('×')+N(16)+I('x'),N(10)+O('×')+O('(')+N(84)+O('−')+I('x')+O(')'))}，得${result(I('x')+O('=')+N(20))}，其余${result(N(64))}人加工小齿轮。`},
+{n:14,topic:'几何 · 图形分割',difficulty:'较难',brief:'四乘四棋盘沿格线分成两个全等图形，除例图外再画四种。',hand:'红笔给出四个分割草图；格线交汇处有歧义，因此保留原页作为参考，不直接复制笔迹。',check:'AI 生成四个格子坐标明确的候选方案；已逐个检验每块八格、两块连通，且旋转或翻折后全等。',ans:'<img src="YW2图形答案.svg" alt="四种经验证的四乘四棋盘全等分割" style="display:block;max-width:100%;height:auto;margin-top:9px">',steps:'四个方案的深色与浅色区域各占八格，边界沿棋盘格线。它们分别可以通过平移、旋转或翻折重合；这是依据题意重新生成并校验的答案图，教师可展开原页和手绘草图对照。'},
+{n:15,topic:'行程 · 平均速度',difficulty:'较难',brief:'去时骑车、步行距离相同；返时骑车、步行时间相同；返程少用四十分钟，求两地距离。',hand:'红笔分别算去、返的平均速度，再用时间比。',check:'全程二十四千米时，去时用二又三分之二小时、返时用两小时，恰好相差四十分钟。',ans:result(N(24)+O('千米')),steps:`去时等距离平均速度为${result(F(N(2)+O('×')+N(6)+O('×')+N(18),N(6)+O('+')+N(18))+O('=')+N(9)+O('千米/小时'))}；返时等时间平均速度为${result(F(N(6)+O('+')+N(18),N(2))+O('=')+N(12)+O('千米/小时'))}。同程所用时间比为${result(N(4)+O(':')+N(3))}。差一份是${result(N(40)+O('分钟'))}，返时三份是${result(N(120)+O('分钟')+O('=')+N(2)+O('小时'))}，两地距离${result(N(12)+O('×')+N(2)+O('=')+N(24)+O('千米'))}。`},
+{n:16,topic:'应用题 · 分段计费',difficulty:'较难',brief:'两次购书，第二次原价为第一次三倍；根据两次实付款及分段折扣求总原价。',hand:'红笔分第二次打九折、打七折两种情况，得到两个答案。',check:'两组解都满足各自的价格区间，不能只保留其中一组。',ans:result(N(248)+O('元或')+N(296)+O('元')),steps:`设第一次原价为${result(I('x'))}元，第二次为${result(N(3)+I('x'))}元。若第二次打九折，${eq(I('x')+O('+')+N(0.9)+O('×')+N(3)+I('x'),N(229.4))}，得${result(I('x')+O('=')+N(62))}，总原价${result(N(248)+O('元'))}；此时第二次原价为${result(N(186)+O('元'))}，符合区间。若第二次打七折，${eq(I('x')+O('+')+N(0.7)+O('×')+N(3)+I('x'),N(229.4))}，得${result(I('x')+O('=')+N(74))}，总原价${result(N(296)+O('元'))}；第二次原价为${result(N(222)+O('元'))}，也符合区间。`}
+];
+const geo3=`<div class="diagram"><svg viewBox="0 0 380 192" role="img" aria-label="长方形ABCD，E和F是上下边中点，G在AB上，三角形GEF为阴影"><path d="M35 25H315V155H35Z" fill="white" stroke="#253b36" stroke-width="2"/><path d="M35 82L175 25V155Z" fill="#aeb9b5" stroke="#253b36" stroke-width="2"/><g><text x="19" y="21">A</text><text x="18" y="177">B</text><text x="320" y="177">C</text><text x="320" y="21">D</text><text x="171" y="20">E</text><text x="172" y="177">F</text><text x="17" y="81">G</text></g></svg></div>`;
+const geo9=`<div class="diagram" style="max-width:245px"><img src="YW2题目图/Q9-圆弧.png" alt="第9题原卷中的两条圆弧与S1、S2阴影区"></div>`;
+const table10=`<table aria-label="第10题六轮成绩表"><tr><th>选手</th><th>第一轮</th><th>第二轮</th><th>第三轮</th><th>第四轮</th><th>第五轮</th><th>第六轮</th><th>最后得分</th></tr><tr><th>小轩</th><td>${result(I('a'))}</td><td></td><td></td><td>${result(I('a'))}</td><td></td><td></td><td>${result(N(27))}</td></tr><tr><th>小雯</th><td></td><td>${result(I('a'))}</td><td></td><td></td><td>${result(I('b'))}</td><td>${result(I('c'))}</td><td>${result(N(11))}</td></tr><tr><th>小婷</th><td></td><td>${result(I('c'))}</td><td></td><td>${result(I('b'))}</td><td></td><td></td><td>${result(N(10))}</td></tr></table>`;
+const calc11=[
+ M(O('(')+F(N(2),N(3))+O('−')+F(N(4),N(7))+O(')')+O('×')+N(21)+O('+')+F(N(4),N(5))),
+ M(N(1)+O('−')+O('[')+N(1)+O('−')+O('(')+N(1)+O('−')+F(N(2),N(3))+O('÷')+F(N(2),N(3))+O(')')+O(']')+O('×')+N(75)+O('%')+O('+')+N(5)),
+ M(N(28)+O('×')+O('[')+N(1)+O('÷')+O('(')+N(3)+F(N(1),N(10))+O('−')+N(0.09)+O(')')+O(']')+O('÷')+N(1.4)),
+ M(N(10)+O('−')+O('[')+N(19.08)+O('+')+O('(')+N(3.2)+O('−')+N(0.299)+O('÷')+N(0.23)+O(')')+O(']')+O('×')+N(0.25)),
+ M(F(N(26),N(7))+O('×')+F(N(6),N(13))+O('÷')+F(N(9),N(7))+O('−')+F(N(6),N(13))+O('×')+F(N(7),N(29))+O('−')+F(N(22),N(13))+O('×')+F(N(6),N(29))),
+ M(N(6)+O('+')+F(N(7),N(4))+O('+')+O('[')+F(N(9),N(14))+O('×')+O('(')+F(N(1),N(6))+O('+')+F(N(2),N(9))+O(')')+O(']')+O('+')+N(44)+O('×')+F(N(44),N(45))+O('−')+N(12)+O('×')+O('(')+N(0.5)+O('+')+F(N(1),N(3))+O('+')+N(0.25)+O(')'))
+];
+const stems={
+1:`计算 ${result(N(20200804)+O('÷')+N(8))}，余数是_________。`,
+2:`长度 ${result(N(300))} 米比_________米少 ${result(N(20)+O('%'))}。`,
+3:`如图，${result(I('E'))} 点和 ${result(I('F'))} 点分别是长方形 ${result(I('ABCD'))} 的两条对边的中点，${result(I('G'))} 点是 ${result(I('AB'))} 边上一点，那么空白部分与阴影部分面积的最简整数比是_________。`,
+4:`在一个减法算式中，减数与差的比是 ${result(N(3)+O(':')+N(5))}，那么减数是被减数的_________%。`,
+5:`甲走的路程比乙走的路程多 ${result(F(N(2),N(3)))}，乙用的时间比甲用的时间少 ${result(F(N(1),N(3)))}，那么甲、乙两人的速度之比是_________。`,
+6:`甲、乙、丙、丁四人参加某次数学竞赛。甲、乙两人的平均成绩为 ${result(I('a'))} 分，他们两人的平均成绩比丙低了 ${result(N(13))} 分，比丁的成绩高了 ${result(N(3))} 分，那么他们四人的平均成绩为_________分。（用含 ${result(I('a'))} 的式子表示）`,
+7:`${result(I('A'))} 的步行速度为每小时 ${result(N(5))} 千米，${result(I('B'))} 的步行速度为每小时 ${result(N(6))} 千米，他们两人从甲地到乙地去，${result(I('C'))} 骑自行车的速度是 ${result(I('A'))} 的 ${result(N(2))} 倍，从乙地到甲地去。他们三人同时出发，在 ${result(I('B'))}、${result(I('C'))} 相遇 ${result(N(30))} 分钟后，${result(I('A'))} 又与 ${result(I('C'))} 相遇。${result(I('C'))} 骑车从乙地到甲地需要_________小时。`,
+8:`某项工程，甲单独做需要 ${result(N(30))} 天完成，乙单独做需要 ${result(N(20))} 天完成。现在由甲、乙两队合作，中途甲队退出，余下的工程由乙队又做了 ${result(N(5))} 天才完成任务。如果做完这项工程共得工程款 ${result(N(9000))} 元，则甲队能得工程款_________元。`,
+9:`如图，正方形 ${result(I('ABCD'))} 的边长为 ${result(N(6))}，以 ${result(I('D'))} 为圆心、${result(N(4))} 为半径作圆弧，以 ${result(I('C'))} 为圆心、${result(N(6))} 为半径作圆弧。若图中阴影部分的面积分别为 ${result('<msub><mi>S</mi><mn>1</mn></msub>')}、${result('<msub><mi>S</mi><mn>2</mn></msub>')}，则 ${result('<msub><mi>S</mi><mn>1</mn></msub>'+O('−')+'<msub><mi>S</mi><mn>2</mn></msub>')}＝_________（结果保留 ${result(I('π'))}）。`,
+10:`为了传承中华文化，激发爱国情怀，提高文学素养，某中学七（3）班举办了“古诗词”大赛。小轩、小雯、小婷三位同学进入最后冠军的角逐。决赛共分六轮，每轮分别决出第 ${result(N(1))}、${result(N(2))}、${result(N(3))} 名（没有并列），对应得分分别为 ${result(I('a'))}、${result(I('b'))}、${result(I('c'))}（${result(I('a')+O('>')+I('b')+O('>')+I('c'))}，且均为正整数）。选手最后得分为各轮得分之和，得分最高者为冠军。根据表中的部分得分情况，小婷在六轮中共有_________轮获得第三名。`,
+11:`计算：`,
+12:`甲、乙、丙、丁四个小朋友共有彩色玻璃球 ${result(N(200))} 颗。甲给乙 ${result(N(26))} 颗，乙给丙 ${result(N(36))} 颗，丙给丁 ${result(N(32))} 颗，丁给甲 ${result(N(4))} 颗后，四人的颗数相等。他们原来各有玻璃球多少颗？`,
+13:`某机械厂加工车间有 ${result(N(84))} 名工人，平均每人每天加工大齿轮 ${result(N(16))} 个或者小齿轮 ${result(N(10))} 个。已知 ${result(N(1))} 个大齿轮与 ${result(N(2))} 个小齿轮刚好配成一套，问分别安排多少名工人加工大、小齿轮，才能使每天加工的大小齿轮刚好配套？`,
+14:`将 ${result(N(4)+O('×')+N(4))} 的棋盘沿格线划分成两个能完全重合的图形。参考图例，再给出另外四种画法。`,
+15:`小王步行每小时走 ${result(N(6))} 千米，骑自行车每小时可行 ${result(N(18))} 千米。现在他从甲地到乙地骑车和步行的距离刚好相等，从乙地返回甲地时，骑车和步行的时间相等。已知返回时比去时少花了 ${result(N(40))} 分钟，求甲、乙两地之间的距离。`,
+16:`书店举行购书优惠活动：① 一次性购书不超过 ${result(N(100))} 元，不享受打折优惠；② 一次性购书超过 ${result(N(100))} 元但不超过 ${result(N(200))} 元，一律按原价打九折；③ 一次性购书超过 ${result(N(200))} 元，一律按原价打七折。小丽在这次活动中，两次购书总共付款 ${result(N(229.4))} 元，第二次购书原价是第一次购书原价的 ${result(N(3))} 倍，求小丽这两次购书原价的总和是多少元。`
+};
+const figures={3:geo3,9:geo9,10:table10,11:calc11.map((x,i)=>`<div class="mathline">（${i+1}）${x}</div>`).join(''),14:'<div class="diagram" style="max-width:235px"><img src="YW2题目图/Q14-例图.png" alt="第14题原卷给出的灰色八格例图"></div>'};
+const bankKey='math-question-bank-v1', batchId='五年级秋季刷题6-YW-2';
+let bank=[];
+try{const stored=JSON.parse(localStorage.getItem(bankKey)||'[]');bank=Array.isArray(stored)?stored:[]}catch(_){bank=[]}
+const isImported=n=>bank.some(record=>record.id===`YW-2-${n}`);
+function plainText(html){
+ const box=document.createElement('div');box.innerHTML=html;
+ box.querySelectorAll('mfrac').forEach(el=>{const parts=[...el.children];el.replaceWith(`${parts[0]?.textContent||''}/${parts[1]?.textContent||''}`)});
+ return box.textContent.replace(/\s+/g,' ').trim();
+}
+function recordFor(q){
+ const page=q.n<=11?1:2;
+ return {id:`YW-2-${q.n}`,batchId,number:q.n,source:'YW',paperTitle:batchId,topic:q.topic,difficulty:q.difficulty,
+  text:plainText(stems[q.n]+(figures[q.n]||'')),stemHtml:stems[q.n],figureHtml:figures[q.n]||'',
+  answerHtml:q.ans,analysisHtml:q.steps,handwrittenMethod:q.hand,verification:q.check,
+  paperImage:`YW2原页/试卷-${page}.png`,answerImage:`YW2原页/手写解析-${page}.png`,status:'已入库',importedAt:new Date().toISOString()};
+}
+function saveBank(next){
+ try{localStorage.setItem(bankKey,JSON.stringify(next));bank=next;return true}
+ catch(error){alert('本地题库写入失败：'+error.message+'。本页未将题目标记为已入库。');return false}
+}
+function updateBatchState(){
+ const count=data.filter(q=>isImported(q.n)).length;
+ document.getElementById('batchState').textContent=`本批已入库 ${count}/${data.length} 条`;
+ document.getElementById('bulkImport').textContent=count===data.length?'本批已全部入库':`一键导入本批全部（剩余 ${data.length-count}）`;
+ document.getElementById('bulkImport').disabled=count===data.length;
+}
+function importNumbers(numbers){
+ const selected=data.filter(q=>numbers.includes(q.n)&&!isImported(q.n));
+ const invalid=selected.filter(q=>!stems[q.n]||!q.ans||!q.steps||!q.topic||!q.difficulty||q.review);
+ if(invalid.length){alert(`第 ${invalid.map(q=>q.n).join('、')} 题缺少完整题干、答案、分类或仍需复核，本次未导入。`);return}
+ if(!selected.length){alert('所选题目已经入库，没有重复导入。');return}
+ if(saveBank([...bank,...selected.map(recordFor)])){draw();document.getElementById('batchState').textContent=`已导入 ${selected.length} 条；本批累计 ${data.filter(q=>isImported(q.n)).length} 条`}
+}
+// Answer-page images are intentionally loaded only when a teacher expands the original-page panel.
+const list=document.getElementById('list');
+function draw(filter='all'){
+ const arr=data.filter(q=>filter==='all'||(filter==='review'?q.review:!q.review));
+ list.innerHTML=arr.map(q=>{const done=isImported(q.n);return `<article class="q" data-number="${q.n}" data-status="${done?'已入库':'待审核'}"><div class="meta">第 ${q.n} 题 · ${q.n<=10?'填空题':q.n===11?'计算题':'解答题'} · 来源：YW</div><h3>${stems[q.n]}</h3>${figures[q.n]||''}<p><span class="pill">${q.topic}</span><span class="pill">难度：${q.difficulty}</span><span class="pill ok">${done?'已入库':'答案待教师确认'}</span></p><div class="final"><strong>答案</strong><div class="value">${q.ans}</div></div><div class="steps"><strong>解析</strong><p>${q.steps}</p></div><details><summary>答案依据与核算记录</summary><div class="provenance"><p><b>手写思路：</b>${q.hand}</p><p><b>独立校验：</b>${q.check}</p></div></details><details data-page="${q.n<=11?1:2}"><summary>展开原卷与手写解析核对</summary><div class="grid images"></div></details><div class="actions"><button type="button" onclick="alert('题目编辑功能沿用原录入流程；当前为答案融合样例')">编辑题目</button><button type="button" onclick="alert('解析编辑功能沿用原录入流程；当前为答案融合样例')">编辑解析</button><button type="button" class="primary" data-action="toggle" data-number="${q.n}">${done?'退回审核':'确认入库'}</button><span class="entry-state">状态：${done?'已入库':'待审核'}</span></div></article>`}).join('');
+ document.querySelectorAll('details[data-page]').forEach(d=>d.addEventListener('toggle',()=>{if(d.open&&!d.dataset.loaded){let p=d.dataset.page;d.querySelector('.images').innerHTML=`<div><b>题目原卷</b><img loading="lazy" src="YW2原页/试卷-${p}.png" alt="试卷原页"></div><div><b>手写解析</b><img loading="lazy" src="YW2原页/手写解析-${p}.png" alt="手写解析原页"></div>`;d.dataset.loaded='1'}}));
+ updateBatchState();
+}
+document.getElementById('bulkImport').addEventListener('click',()=>importNumbers(data.map(q=>q.n)));
+document.getElementById('exportImported').addEventListener('click',()=>{
+ const rows=bank.filter(record=>record.batchId===batchId);
+ if(!rows.length){alert('本批尚未入库，请先确认题目。');return}
+ const url=URL.createObjectURL(new Blob([JSON.stringify(rows,null,2)],{type:'application/json;charset=utf-8'}));
+ const a=document.createElement('a');a.href=url;a.download='YW-2已入库题目.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+list.addEventListener('click',event=>{
+ const button=event.target.closest('button[data-action="toggle"]');if(!button)return;
+ const number=Number(button.dataset.number);
+ if(isImported(number)){if(saveBank(bank.filter(record=>record.id!==`YW-2-${number}`)))draw()}
+ else importNumbers([number]);
+});
+draw();
+</script></body></html>
