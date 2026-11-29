@@ -68,10 +68,13 @@ const stems={
 };
 const figures={3:geo3,9:geo9,10:table10,11:calc11.map((x,i)=>`<div class="mathline">（${i+1}）${x}</div>`).join(''),14:'<div class="diagram" style="max-width:235px"><img src="YW2题目图/Q14-例图.png" alt="第14题原卷给出的灰色八格例图"></div>'};
 const bankKey='math-question-bank-v1', batchId='五年级秋季刷题6-YW-2', serverMode=location.protocol==='http:'||location.protocol==='https:';
-let bank=[];
+let bank=[],csrfToken='';
 if(!serverMode)try{const stored=JSON.parse(localStorage.getItem(bankKey)||'[]');bank=Array.isArray(stored)?stored:[]}catch(_){bank=[]}
 const isImported=n=>bank.some(record=>record.id===`YW-2-${n}`&&record.status==='已入库');
 async function refreshServer(){
+ const me=await fetch('/api/me',{credentials:'same-origin'});
+ if(!me.ok)throw Error('请先登录');
+ csrfToken=(await me.json()).csrfToken||'';
  const response=await fetch('/api/questions?batch_id='+encodeURIComponent(batchId),{credentials:'same-origin'});
  if(!response.ok)throw Error('读取题库失败：HTTP '+response.status);
  bank=await response.json();draw();
@@ -107,12 +110,12 @@ async function importNumbers(numbers){
   try{
    const fresh=selected.filter(q=>!bank.some(r=>r.id===`YW-2-${q.n}`));
    if(fresh.length){
-    const response=await fetch('/api/batches/import',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({questions:fresh.map(recordFor)})});
+    const response=await fetch('/api/batches/import',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({questions:fresh.map(recordFor)})});
     const result=await response.json();if(!response.ok)throw Error(result.error||`HTTP ${response.status}`);
    }
    for(const q of selected.filter(q=>bank.some(r=>r.id===`YW-2-${q.n}`))){
     const old=bank.find(r=>r.id===`YW-2-${q.n}`);
-    const response=await fetch('/api/questions/'+encodeURIComponent(old.id),{method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedVersion:old.version,status:'已入库'})});
+    const response=await fetch('/api/questions/'+encodeURIComponent(old.id),{method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({expectedVersion:old.version,status:'已入库'})});
     const result=await response.json();if(!response.ok)throw Error(result.error||`HTTP ${response.status}`);
    }
    await refreshServer();
@@ -140,7 +143,7 @@ list.addEventListener('click',async event=>{
  const button=event.target.closest('button[data-action="toggle"]');if(!button)return;
  const number=Number(button.dataset.number);
  if(isImported(number)){
-  if(serverMode){const old=bank.find(r=>r.id===`YW-2-${number}`);try{const response=await fetch('/api/questions/'+encodeURIComponent(old.id),{method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedVersion:old.version,status:'待审核'})});const result=await response.json();if(!response.ok)throw Error(result.error);await refreshServer()}catch(error){alert('退回审核失败：'+error.message)}}
+  if(serverMode){const old=bank.find(r=>r.id===`YW-2-${number}`);try{const response=await fetch('/api/questions/'+encodeURIComponent(old.id),{method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({expectedVersion:old.version,status:'待审核'})});const result=await response.json();if(!response.ok)throw Error(result.error);await refreshServer()}catch(error){alert('退回审核失败：'+error.message)}}
   else if(saveBank(bank.filter(record=>record.id!==`YW-2-${number}`)))draw()
  }
  else importNumbers([number]);

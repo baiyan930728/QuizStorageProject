@@ -6,6 +6,7 @@ import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError
+from urllib.parse import unquote
 from urllib.request import Request, urlopen
 
 from server import database, initialize, make_handler, password_hash
@@ -77,6 +78,49 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(response.status, 200)
             self.assertIn("%E6%89%8B", response.url)
             self.assertIn(b"<!doctype html>", response.read(100).lower())
+
+    def test_login_csrf_and_tag_taxonomy(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        with urlopen(base + "/") as public_login:
+            self.assertIn("登录.html", unquote(public_login.url))
+            self.assertIn(b"<!doctype html>", public_login.read(100).lower())
+        def request(path, method="GET", payload=None, cookie=None, csrf=None):
+            headers = {}
+            if cookie:
+                headers["Cookie"] = cookie
+            if csrf:
+                headers["X-CSRF-Token"] = csrf
+            body = None if payload is None else json.dumps(payload).encode()
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            req = Request(base + path, data=body, headers=headers, method=method)
+            try:
+                with urlopen(req) as resp:
+                    return resp.status, json.load(resp), resp.headers.get("Set-Cookie")
+            except HTTPError as err:
+                return err.code, json.load(err), err.headers.get("Set-Cookie")
+
+        self.assertEqual(request("/api/login", "POST", {"username": "admin", "password": "wrong"})[0], 401)
+        status, _, set_cookie = request("/api/login", "POST", {"username": "admin", "password": "admin-password-123"})
+        self.assertEqual(status, 200)
+        self.assertIn("HttpOnly", set_cookie)
+        cookie = set_cookie.split(";", 1)[0]
+        status, me, _ = request("/api/me", cookie=cookie)
+        self.assertEqual((status, me["role"]), (200, "admin"))
+        csrf = me["csrfToken"]
+        status, tags, _ = request("/api/tags", cookie=cookie)
+        self.assertEqual([x["name"] for x in tags], ["计算", "几何", "行程", "数论", "计数", "杂题", "应用题", "材料题"])
+        travel = next(x for x in tags if x["name"] == "行程")
+        self.assertIn("多次相遇", [x["name"] for x in travel["children"]])
+        self.assertEqual(request("/api/tags", "POST", {"parentId": travel["id"], "name": "新标签"}, cookie=cookie)[0], 403)
+        status, custom, _ = request("/api/tags", "POST", {"parentId": travel["id"], "name": "新标签"}, cookie=cookie, csrf=csrf)
+        self.assertEqual((status, custom["name"]), (201, "新标签"))
+        self.assertEqual(request("/api/batches/import", "POST", {"questions": [self.sample(1)]}, cookie=cookie)[0], 403)
+        self.assertEqual(request("/api/batches/import", "POST", {"questions": [self.sample(1)]}, cookie=cookie, csrf=csrf)[0], 200)
+        self.assertEqual(request("/api/questions/YW-2-1/tags", "POST", {"expectedVersion": 1, "primaryId": travel["id"], "secondaryIds": [custom["id"]]}, cookie=cookie, csrf=csrf)[0], 200)
+        self.assertIn("新标签", [tag["name"] for tag in request("/api/questions/YW-2-1/tags", cookie=cookie)[1]])
+        self.assertEqual(request("/api/logout", "POST", cookie=cookie, csrf=csrf)[0], 200)
+        self.assertEqual(request("/api/me", cookie=cookie)[0], 401)
 
 
 if __name__ == "__main__":
