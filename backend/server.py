@@ -4,13 +4,16 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import mimetypes
 from contextlib import contextmanager, closing
 import getpass
 import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
+import shutil
 import sqlite3
 import sys
 import time
@@ -20,6 +23,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
+from ingest import MAX_UPLOAD, extract
+from ai_assist import available as ai_available, suggest as ai_suggest
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOTYPE = ROOT / "prototype"
@@ -119,8 +124,21 @@ def initialize(db: sqlite3.Connection) -> None:
     );
     CREATE INDEX IF NOT EXISTS question_tags_tag ON question_tags(tag_id,question_id);
     CREATE UNIQUE INDEX IF NOT EXISTS one_primary_tag_per_question ON question_tags(question_id) WHERE is_primary=1;
-    PRAGMA user_version=2;
+    CREATE TABLE IF NOT EXISTS uploads (
+      id TEXT PRIMARY KEY, filename TEXT NOT NULL, file_ext TEXT NOT NULL,
+      status TEXT NOT NULL, question_count INTEGER NOT NULL, actor TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS drafts (
+      id TEXT PRIMARY KEY, upload_id TEXT NOT NULL REFERENCES uploads(id),
+      ordinal INTEGER NOT NULL, version INTEGER NOT NULL, status TEXT NOT NULL,
+      data_json TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS drafts_upload ON drafts(upload_id,ordinal);
+    PRAGMA user_version=3;
     """)
+    if not any(row[1] == "active" for row in db.execute("PRAGMA table_info(users)")):
+        db.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
     stamp = now()
     for primary in PRIMARY_TAGS:
         db.execute("INSERT OR IGNORE INTO tags(parent_id,name,created_at) VALUES (NULL,?,?)", (primary, stamp))
@@ -194,6 +212,60 @@ def validate_record(item: object) -> dict:
     return item
 
 
+def draft_record(row: sqlite3.Row) -> dict:
+    return {"id": row["id"], "uploadId": row["upload_id"], "ordinal": row["ordinal"],
+            "version": row["version"], "status": row["status"], **json.loads(row["data_json"])}
+
+
+def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) -> dict:
+    if not rows:
+        raise ValueError("没有待入库题目")
+    prepared = []
+    for row in rows:
+        draft = draft_record(row)
+        if row["status"] == "已入库":
+            continue
+        if not draft.get("reviewed"):
+            raise ValueError(f"第 {draft['number']} 题尚未确认题干与原卷")
+        record = {"id": row["id"], "batchId": row["upload_id"], "number": draft.get("number"),
+                  "source": draft.get("source", ""), "topic": draft.get("topic", ""),
+                  "difficulty": draft.get("difficulty", ""), "stemHtml": draft.get("stemHtml", ""),
+                  "figureHtml": draft.get("figureHtml", ""), "answerHtml": draft.get("answerHtml", ""),
+                  "analysisHtml": draft.get("analysisHtml", ""), "paperImage": draft.get("pageImage", ""),
+                  "answerImage": "", "verification": "人工核对", "status": "已入库"}
+        validate_record(record)
+        prepared.append((row, record))
+    if not prepared:
+        return {"inserted": 0, "skipped": len(rows)}
+    stamp = now()
+    upload = db.execute("SELECT * FROM uploads WHERE id=?", (rows[0]["upload_id"],)).fetchone()
+    db.execute("INSERT OR IGNORE INTO batches VALUES (?,?,?,?)", (upload["id"], upload["filename"], prepared[0][1]["source"], stamp))
+    for row, q in prepared:
+        db.execute("""INSERT INTO questions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                   (q["id"], q["batchId"], q["number"], q["source"], q["topic"], q["difficulty"],
+                    q["stemHtml"], q["figureHtml"], q["answerHtml"], q["analysisHtml"], "", "人工核对",
+                    q["paperImage"], "", "已入库", 1, stamp, stamp))
+        import_topic_tags(db, q["id"], q["topic"])
+        selected = json.loads(row["data_json"]).get("secondaryTags", [])
+        if isinstance(selected, list) and selected:
+            primary = db.execute("SELECT t.id FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id=? AND qt.is_primary=1", (q["id"],)).fetchone()[0]
+            names = [name for name in selected if isinstance(name, str) and len(name) <= 60][:10]
+            tag_ids = []
+            for name in names:
+                tag = db.execute("SELECT id FROM tags WHERE parent_id=? AND name=? AND active=1", (primary, name)).fetchone()
+                if not tag:
+                    raise ValueError(f"二级标签“{name}”不属于当前一级类，请先在题库中创建或修改")
+                tag_ids.append(tag[0])
+            assign_tags(db, q["id"], primary, tag_ids)
+        snapshot = row_record(db.execute("SELECT * FROM questions WHERE id=?", (q["id"],)).fetchone())
+        db.execute("INSERT INTO revisions(question_id,version,actor,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
+                   (q["id"], 1, actor, "import", json.dumps(snapshot, ensure_ascii=False), stamp))
+        db.execute("UPDATE drafts SET status='已入库',updated_at=? WHERE id=?", (stamp, row["id"]))
+    remaining = db.execute("SELECT count(*) FROM drafts WHERE upload_id=? AND status!='已入库'", (upload["id"],)).fetchone()[0]
+    db.execute("UPDATE uploads SET status=? WHERE id=?", ("已全部入库" if remaining == 0 else "部分入库", upload["id"]))
+    return {"inserted": len(prepared), "skipped": len(rows) - len(prepared)}
+
+
 def make_handler(db_path: Path, control_token: str | None = None):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
@@ -221,7 +293,7 @@ def make_handler(db_path: Path, control_token: str | None = None):
                     session = db.execute("SELECT * FROM sessions WHERE token_hash=? AND expires_at>?", (hashlib.sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
                     if session:
                         row = db.execute("SELECT * FROM users WHERE username=?", (session["username"],)).fetchone()
-                        if row:
+                        if row and row["active"]:
                             self.session = session
                             return row
             except (ValueError, KeyError):
@@ -233,7 +305,7 @@ def make_handler(db_path: Path, control_token: str | None = None):
                     raise ValueError
                 username, password = base64.b64decode(encoded, validate=True).decode().split(":", 1)
                 row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-                if row and verify_password(password, row["password_hash"]):
+                if row and row["active"] and verify_password(password, row["password_hash"]):
                     return row
             except (ValueError, UnicodeError, binascii.Error):
                 pass
@@ -242,11 +314,26 @@ def make_handler(db_path: Path, control_token: str | None = None):
         def csrf_ok(self) -> bool:
             return self.session is None or hmac.compare_digest(self.headers.get("X-CSRF-Token", ""), self.session["csrf_token"])
 
-        def body_json(self):
+        def body_json(self, limit=MAX_BODY):
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= MAX_BODY:
-                raise ValueError("请求体为空或超过 5 MB")
+            if not 0 < length <= limit:
+                raise ValueError("请求体为空或超过大小限制")
             return json.loads(self.rfile.read(length))
+
+        def send_asset(self, upload_id: str, filename: str):
+            if not re.fullmatch(r"[0-9a-f]{32}", upload_id) or Path(filename).name != filename:
+                return self.respond(404, {"error": "文件不存在"})
+            target = ROOT / "data" / "uploads" / upload_id / filename
+            if not target.is_file():
+                return self.respond(404, {"error": "文件不存在"})
+            body = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(filename)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_GET(self):
             url = urlparse(self.path)
@@ -265,6 +352,29 @@ def make_handler(db_path: Path, control_token: str | None = None):
                     return
                 if url.path == "/api/me":
                     return self.respond(200, {"username": actor["username"], "role": actor["role"], "csrfToken": self.session["csrf_token"] if self.session else None})
+                if url.path == "/api/capabilities":
+                    return self.respond(200, {"aiConfigured": ai_available(), "formats": ["PDF", "DOCX", "PNG", "JPG", "WEBP", "TIFF"]})
+                if url.path == "/api/users":
+                    if actor["role"] != "admin":
+                        return self.respond(403, {"error": "需要管理员权限"})
+                    return self.respond(200, [dict(r) for r in db.execute("SELECT username,role,active FROM users ORDER BY role,username")])
+                if url.path == "/api/uploads":
+                    return self.respond(200, [dict(r) for r in db.execute("SELECT * FROM uploads ORDER BY created_at DESC")])
+                if url.path.startswith("/api/uploads/"):
+                    parts = url.path.split("/")
+                    upload_id = parts[3] if len(parts) > 3 else ""
+                    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+                        return self.respond(404, {"error": "上传记录不存在"})
+                    if not db.execute("SELECT 1 FROM uploads WHERE id=?", (upload_id,)).fetchone():
+                        return self.respond(404, {"error": "上传记录不存在"})
+                    if len(parts) == 6 and parts[4] == "files":
+                        return self.send_asset(upload_id, unquote(parts[5]))
+                    if len(parts) == 5 and parts[4] == "drafts":
+                        return self.respond(200, [draft_record(r) for r in db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,))])
+                if url.path.startswith("/api/drafts/"):
+                    draft_id = unquote(url.path[len("/api/drafts/"):])
+                    row = db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()
+                    return self.respond(200, draft_record(row)) if row else self.respond(404, {"error": "草稿不存在"})
                 if url.path == "/api/tags":
                     return self.respond(200, tag_tree(db))
                 if url.path == "/api/questions":
@@ -311,7 +421,7 @@ def make_handler(db_path: Path, control_token: str | None = None):
                     username, password = body.get("username"), body.get("password")
                     with database(db_path) as db:
                         row = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone() if isinstance(username, str) else None
-                        if not row or not isinstance(password, str) or not verify_password(password, row["password_hash"]):
+                        if not row or not row["active"] or not isinstance(password, str) or not verify_password(password, row["password_hash"]):
                             return self.respond(401, {"error": "用户名或密码错误"})
                         token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
                         db.execute("DELETE FROM sessions WHERE expires_at<=?", (int(time.time()),))
@@ -334,6 +444,124 @@ def make_handler(db_path: Path, control_token: str | None = None):
                         db.execute("DELETE FROM sessions WHERE token_hash=?", (self.session["token_hash"],))
                         db.commit()
                 return self.respond(200, {"ok": True}, "quiz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+            if path == "/api/users" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop"):
+                with database(db_path) as db:
+                    actor = self.authenticate(db)
+                    if not actor:
+                        return self.respond(401, {"error": "请先登录"})
+                    if actor["role"] != "admin" or not self.csrf_ok():
+                        return self.respond(403, {"error": "需要管理员权限及有效登录"})
+                    try:
+                        if path == "/api/users":
+                            body = self.body_json()
+                            username, password = body.get("username"), body.get("password")
+                            if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_@.-]{3,40}", username) or not isinstance(password, str) or len(password) < 6:
+                                raise ValueError("账号需 3 至 40 位，密码至少 6 位")
+                            db.execute("INSERT INTO users(username,password_hash,role) VALUES (?,?,?)", (username, password_hash(password), "teacher"))
+                            db.commit()
+                            return self.respond(201, {"username": username, "role": "teacher", "active": 1})
+                        if path == "/api/uploads":
+                            body = self.body_json(limit=MAX_UPLOAD * 2)
+                            filename, encoded = body.get("filename"), body.get("contentBase64")
+                            if not isinstance(filename, str) or not filename.strip() or not isinstance(encoded, str):
+                                raise ValueError("文件名称或内容无效")
+                            filename = Path(filename).name[:180]
+                            ext = Path(filename).suffix.lower()
+                            if ext not in {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}:
+                                raise ValueError("支持 PDF、DOCX 和常见照片格式")
+                            try:
+                                content = base64.b64decode(encoded, validate=True)
+                            except binascii.Error:
+                                raise ValueError("文件编码无效")
+                            if not content or len(content) > MAX_UPLOAD:
+                                raise ValueError("单个文件不能超过 30 MB")
+                            upload_id = secrets.token_hex(16)
+                            folder = ROOT / "data" / "uploads" / upload_id
+                            folder.mkdir(parents=True)
+                            original = folder / ("original" + ext)
+                            original.write_bytes(content)
+                            try:
+                                drafts = extract(original, folder)
+                                if not drafts:
+                                    raise ValueError("没有提取到可读题目，请检查文件")
+                            except Exception:
+                                shutil.rmtree(folder)
+                                raise
+                            stamp = now()
+                            db.execute("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)", (upload_id, filename, ext, "待审核", len(drafts), actor["username"], stamp))
+                            for ordinal, draft in enumerate(drafts, 1):
+                                draft["source"] = Path(filename).stem[:80]
+                                draft["reviewed"] = False
+                                draft["pageImage"] = f"/api/uploads/{upload_id}/files/{draft['image']}" if draft["image"] else ""
+                                draft.pop("image", None)
+                                db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,?)", (f"{upload_id}-{ordinal:03}", upload_id, ordinal, 1, "待审核", json.dumps(draft, ensure_ascii=False), stamp))
+                            db.commit()
+                            return self.respond(201, {"id": upload_id, "filename": filename, "questionCount": len(drafts), "status": "待审核"})
+                        if path.startswith("/api/drafts/") and path.endswith("/crop"):
+                            from PIL import Image
+                            draft_id = unquote(path[len("/api/drafts/"):-len("/crop")])
+                            row = db.execute("SELECT * FROM drafts WHERE id=? AND status!='已入库'", (draft_id,)).fetchone()
+                            if not row:
+                                return self.respond(404, {"error": "待审草稿不存在"})
+                            body = self.body_json()
+                            values = [body.get(k) for k in ("left", "top", "width", "height")]
+                            if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
+                                raise ValueError("裁剪范围无效")
+                            left, top, width, height = values
+                            if min(left, top) < 0 or min(width, height) < .01 or left + width > 1 or top + height > 1:
+                                raise ValueError("裁剪范围超出页面")
+                            data = json.loads(row["data_json"])
+                            source = ROOT / "data" / "uploads" / row["upload_id"] / Path(data.get("pageImage", "")).name
+                            if not source.is_file():
+                                raise ValueError("没有可裁剪的原页图像")
+                            name = f"crop-{draft_id}.png"
+                            with Image.open(source) as image:
+                                box = (round(left * image.width), round(top * image.height),
+                                       round((left + width) * image.width), round((top + height) * image.height))
+                                image.crop(box).save(source.parent / name)
+                            data["figureHtml"] = f'<img src="/api/uploads/{row["upload_id"]}/files/{name}" alt="第{data["number"]}题原图裁剪">'
+                            data["reviewed"] = False
+                            db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?", (json.dumps(data, ensure_ascii=False), now(), draft_id))
+                            db.commit()
+                            return self.respond(200, draft_record(db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()))
+                        if path.startswith("/api/drafts/") and path.endswith("/suggest"):
+                            draft_id = unquote(path[len("/api/drafts/"):-len("/suggest")])
+                            row = db.execute("SELECT * FROM drafts WHERE id=? AND status!='已入库'", (draft_id,)).fetchone()
+                            if not row:
+                                return self.respond(404, {"error": "待审草稿不存在"})
+                            if not ai_available():
+                                return self.respond(503, {"error": "服务器尚未配置 AI 模型和 API 密钥"})
+                            draft = draft_record(row)
+                            image = ROOT / "data" / "uploads" / row["upload_id"] / Path(draft["pageImage"]).name if draft.get("pageImage") else None
+                            names = [r[0] for r in db.execute("SELECT name FROM tags WHERE parent_id IS NOT NULL AND active=1 ORDER BY id")]
+                            suggestion = ai_suggest(draft, image, names)
+                            data = json.loads(row["data_json"])
+                            data["aiSuggestion"] = suggestion
+                            for key in ("topic", "difficulty", "secondaryTags"):
+                                if suggestion.get(key):
+                                    data[key] = suggestion[key]
+                            for key in ("answerHtml", "analysisHtml"):
+                                if not data.get(key):
+                                    data[key] = suggestion[key]
+                            data["reviewed"] = False
+                            db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?", (json.dumps(data, ensure_ascii=False), now(), draft_id))
+                            db.commit()
+                            return self.respond(200, draft_record(db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()))
+                        if path.startswith("/api/uploads/") and path.endswith("/publish"):
+                            upload_id = path[len("/api/uploads/"):-len("/publish")]
+                            rows = db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,)).fetchall()
+                        elif path.startswith("/api/drafts/") and path.endswith("/publish"):
+                            draft_id = unquote(path[len("/api/drafts/"):-len("/publish")])
+                            rows = db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchall()
+                        else:
+                            return self.respond(404, {"error": "接口不存在"})
+                        db.execute("BEGIN IMMEDIATE")
+                        result = publish_drafts(db, rows, actor["username"])
+                        db.commit()
+                        return self.respond(200, result)
+                    except (ValueError, AttributeError, json.JSONDecodeError, sqlite3.IntegrityError, FileNotFoundError, TimeoutError) as error:
+                        db.rollback()
+                        return self.respond(400, {"error": str(error)})
             if path == "/api/tags" or (path.startswith("/api/questions/") and path.endswith("/tags")):
                 with database(db_path) as db:
                     actor = self.authenticate(db)
@@ -420,6 +648,61 @@ def make_handler(db_path: Path, control_token: str | None = None):
 
         def do_PATCH(self):
             path = urlparse(self.path).path
+            if path.startswith("/api/drafts/") or path.startswith("/api/users/"):
+                with database(db_path) as db:
+                    actor = self.authenticate(db)
+                    if not actor:
+                        return self.respond(401, {"error": "请先登录"})
+                    if actor["role"] != "admin" or not self.csrf_ok():
+                        return self.respond(403, {"error": "需要管理员权限及有效登录"})
+                    try:
+                        body = self.body_json()
+                        if not isinstance(body, dict):
+                            raise ValueError("请求无效")
+                        if path.startswith("/api/users/"):
+                            username = unquote(path[len("/api/users/"):])
+                            user = db.execute("SELECT * FROM users WHERE username=? AND role='teacher'", (username,)).fetchone()
+                            if not user:
+                                return self.respond(404, {"error": "教师不存在"})
+                            if "active" in body:
+                                if not isinstance(body["active"], bool):
+                                    raise ValueError("账号状态无效")
+                                db.execute("UPDATE users SET active=? WHERE username=?", (int(body["active"]), username))
+                            if "password" in body:
+                                if not isinstance(body["password"], str) or len(body["password"]) < 6:
+                                    raise ValueError("密码至少 6 位")
+                                db.execute("UPDATE users SET password_hash=? WHERE username=?", (password_hash(body["password"]), username))
+                            if not ({"active", "password"} & body.keys()):
+                                raise ValueError("没有可修改字段")
+                            db.execute("DELETE FROM sessions WHERE username=?", (username,))
+                            db.commit()
+                            return self.respond(200, {"username": username, "role": "teacher", "active": bool(db.execute("SELECT active FROM users WHERE username=?", (username,)).fetchone()[0])})
+                        draft_id = unquote(path[len("/api/drafts/"):])
+                        row = db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()
+                        if not row:
+                            return self.respond(404, {"error": "草稿不存在"})
+                        if row["status"] == "已入库":
+                            return self.respond(409, {"error": "已入库题目请在题库中编辑"})
+                        if body.get("expectedVersion") != row["version"]:
+                            return self.respond(409, {"error": "草稿已被修改，请刷新"})
+                        allowed = {"number", "source", "topic", "secondaryTags", "difficulty", "stemHtml", "figureHtml", "answerHtml", "analysisHtml", "reviewed"}
+                        changes = {k: v for k, v in body.items() if k in allowed}
+                        if not changes or any((not isinstance(v, bool) if k == "reviewed" else not isinstance(v, int) if k == "number" else not isinstance(v, list) or any(not isinstance(t, str) or len(t) > 60 for t in v) if k == "secondaryTags" else not isinstance(v, str)) for k, v in changes.items()):
+                            raise ValueError("草稿字段无效")
+                        data = json.loads(row["data_json"])
+                        data.update(changes)
+                        if data.get("topic") not in PRIMARY_TAGS:
+                            raise ValueError("一级分类必须属于八大类")
+                        if not isinstance(data.get("number"), int) or not 1 <= data["number"] <= 999:
+                            raise ValueError("题号必须在 1 至 999 之间")
+                        if not data.get("stemHtml", "").strip() or not data.get("source", "").strip():
+                            raise ValueError("题干与来源不能为空")
+                        db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?", (json.dumps(data, ensure_ascii=False), now(), draft_id))
+                        db.commit()
+                        return self.respond(200, draft_record(db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()))
+                    except (ValueError, json.JSONDecodeError, sqlite3.IntegrityError) as error:
+                        db.rollback()
+                        return self.respond(400, {"error": str(error)})
             if not path.startswith("/api/questions/"):
                 return self.respond(404, {"error": "接口不存在"})
             qid = unquote(path[len("/api/questions/"):])
@@ -487,17 +770,19 @@ def main():
             if args.command == "add-user" and not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
                 raise SystemExit("请先创建管理员")
             password = sys.stdin.readline().rstrip('\r\n') if args.password_stdin else getpass.getpass("密码: ")
-            if len(password) < 12:
-                raise SystemExit("密码至少 12 位")
             if args.command == "set-password":
                 existing = db.execute("SELECT role FROM users WHERE username=?", (username,)).fetchone()
                 if not existing:
                     raise SystemExit("用户不存在")
+                if len(password) < (12 if existing['role'] == 'admin' else 6):
+                    raise SystemExit("密码长度不足")
                 db.execute("UPDATE users SET password_hash=? WHERE username=?", (password_hash(password), username))
                 db.execute("DELETE FROM sessions WHERE username=?", (username,))
                 role = existing['role']
             else:
-                db.execute("INSERT INTO users VALUES (?,?,?)", (username, password_hash(password), role))
+                if len(password) < (12 if role == 'admin' else 6):
+                    raise SystemExit("密码长度不足")
+                db.execute("INSERT INTO users(username,password_hash,role) VALUES (?,?,?)", (username, password_hash(password), role))
             db.commit()
             print(f"已设置 {role} 用户: {username}")
             return

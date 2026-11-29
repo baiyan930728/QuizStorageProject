@@ -68,13 +68,13 @@ const stems={
 };
 const figures={3:geo3,9:geo9,10:table10,11:calc11.map((x,i)=>`<div class="mathline">（${i+1}）${x}</div>`).join(''),14:'<div class="diagram" style="max-width:235px"><img src="YW2题目图/Q14-例图.png" alt="第14题原卷给出的灰色八格例图"></div>'};
 const bankKey='math-question-bank-v1', batchId='五年级秋季刷题6-YW-2', serverMode=location.protocol==='http:'||location.protocol==='https:';
-let bank=[],csrfToken='';
+let bank=[],csrfToken='',userRole=serverMode?'teacher':'admin';
 if(!serverMode)try{const stored=JSON.parse(localStorage.getItem(bankKey)||'[]');bank=Array.isArray(stored)?stored:[]}catch(_){bank=[]}
 const isImported=n=>bank.some(record=>record.id===`YW-2-${n}`&&record.status==='已入库');
 async function refreshServer(){
  const me=await fetch('/api/me',{credentials:'same-origin'});
  if(!me.ok)throw Error('请先登录');
- csrfToken=(await me.json()).csrfToken||'';
+ const profile=await me.json();csrfToken=profile.csrfToken||'';userRole=profile.role;
  const response=await fetch('/api/questions?batch_id='+encodeURIComponent(batchId),{credentials:'same-origin'});
  if(!response.ok)throw Error('读取题库失败：HTTP '+response.status);
  bank=await response.json();draw();
@@ -99,7 +99,7 @@ function updateBatchState(){
  const count=data.filter(q=>isImported(q.n)).length;
  document.getElementById('batchState').textContent=`本批已入库 ${count}/${data.length} 条`;
  document.getElementById('bulkImport').textContent=count===data.length?'本批已全部入库':`一键导入本批全部（剩余 ${data.length-count}）`;
- document.getElementById('bulkImport').disabled=count===data.length;
+ document.getElementById('bulkImport').disabled=count===data.length;document.getElementById('bulkImport').hidden=userRole!=='admin';
 }
 async function importNumbers(numbers){
  const selected=data.filter(q=>numbers.includes(q.n)&&!isImported(q.n));
@@ -128,7 +128,7 @@ async function importNumbers(numbers){
 const list=document.getElementById('list');
 function draw(filter='all'){
  const arr=data.filter(q=>filter==='all'||(filter==='review'?q.review:!q.review));
- list.innerHTML=arr.map(q=>{const done=isImported(q.n);return `<article class="q" data-number="${q.n}" data-status="${done?'已入库':'待审核'}"><div class="meta">第 ${q.n} 题 · ${q.n<=10?'填空题':q.n===11?'计算题':'解答题'} · 来源：YW</div><h3>${stems[q.n]}</h3>${figures[q.n]||''}<p><span class="pill">${q.topic}</span><span class="pill">难度：${q.difficulty}</span><span class="pill ok">${done?'已入库':'答案待教师确认'}</span></p><div class="final"><strong>答案</strong><div class="value">${q.ans}</div></div><div class="steps"><strong>解析</strong><p>${q.steps}</p></div><details><summary>答案依据与核算记录</summary><div class="provenance"><p><b>手写思路：</b>${q.hand}</p><p><b>独立校验：</b>${q.check}</p></div></details><details data-page="${q.n<=11?1:2}"><summary>展开原卷与手写解析核对</summary><div class="grid images"></div></details><div class="actions"><button type="button" onclick="alert('题目编辑功能沿用原录入流程；当前为答案融合样例')">编辑题目</button><button type="button" onclick="alert('解析编辑功能沿用原录入流程；当前为答案融合样例')">编辑解析</button><button type="button" class="primary" data-action="toggle" data-number="${q.n}">${done?'退回审核':'确认入库'}</button><span class="entry-state">状态：${done?'已入库':'待审核'}</span></div></article>`}).join('');
+ list.innerHTML=arr.map(q=>{const done=isImported(q.n);return `<article class="q" data-number="${q.n}" data-status="${done?'已入库':'待审核'}"><div class="meta">第 ${q.n} 题 · ${q.n<=10?'填空题':q.n===11?'计算题':'解答题'} · 来源：YW</div><h3>${stems[q.n]}</h3>${figures[q.n]||''}<p><span class="pill">${q.topic}</span><span class="pill">难度：${q.difficulty}</span><span class="pill ok">${done?'已入库':'答案待教师确认'}</span></p><div class="final"><strong>答案</strong><div class="value">${q.ans}</div></div><div class="steps"><strong>解析</strong><p>${q.steps}</p></div><details><summary>答案依据与核算记录</summary><div class="provenance"><p><b>手写思路：</b>${q.hand}</p><p><b>独立校验：</b>${q.check}</p></div></details><details data-page="${q.n<=11?1:2}"><summary>展开原卷与手写解析核对</summary><div class="grid images"></div></details><div class="actions">${userRole==='admin'?`<button type="button" class="primary" data-action="toggle" data-number="${q.n}">${done?'退回审核':'确认入库'}</button>`:''}<span class="entry-state">状态：${done?'已入库':'待审核'}</span></div></article>`}).join('');
  document.querySelectorAll('details[data-page]').forEach(d=>d.addEventListener('toggle',()=>{if(d.open&&!d.dataset.loaded){let p=d.dataset.page;d.querySelector('.images').innerHTML=`<div><b>题目原卷</b><img loading="lazy" src="YW2原页/试卷-${p}.png" alt="试卷原页"></div><div><b>手写解析</b><img loading="lazy" src="YW2原页/手写解析-${p}.png" alt="手写解析原页"></div>`;d.dataset.loaded='1'}}));
  updateBatchState();
 }

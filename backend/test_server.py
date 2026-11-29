@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import tempfile
 import threading
@@ -18,8 +19,8 @@ class ServerTest(unittest.TestCase):
         self.db_path = Path(self.tmp.name) / "bank.sqlite3"
         with database(self.db_path) as db:
             initialize(db)
-            db.execute("INSERT INTO users VALUES (?,?,?)", ("admin", password_hash("admin-password-123"), "admin"))
-            db.execute("INSERT INTO users VALUES (?,?,?)", ("teacher", password_hash("teacher-password-123"), "teacher"))
+            db.execute("INSERT INTO users(username,password_hash,role) VALUES (?,?,?)", ("admin", password_hash("admin-password-123"), "admin"))
+            db.execute("INSERT INTO users(username,password_hash,role) VALUES (?,?,?)", ("teacher", password_hash("teacher-password-123"), "teacher"))
             db.commit()
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.db_path))
         self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -121,6 +122,54 @@ class ServerTest(unittest.TestCase):
         self.assertIn("新标签", [tag["name"] for tag in request("/api/questions/YW-2-1/tags", cookie=cookie)[1]])
         self.assertEqual(request("/api/logout", "POST", cookie=cookie, csrf=csrf)[0], 200)
         self.assertEqual(request("/api/me", cookie=cookie)[0], 401)
+
+    def test_docx_upload_review_publish_and_teacher_permissions(self):
+        from docx import Document
+
+        document = Document()
+        document.add_paragraph("1、甲有 12 个苹果，乙有 5 个，甲比乙多多少个？")
+        document.add_paragraph("2、计算 3 + 4 的值。")
+        binary = io.BytesIO()
+        document.save(binary)
+        payload = {"filename": "sample.docx", "contentBase64": base64.b64encode(binary.getvalue()).decode()}
+        self.assertEqual(self.call("/api/uploads", "POST", payload, user="teacher")[0], 403)
+        status, upload = self.call("/api/uploads", "POST", payload)
+        self.assertEqual((status, upload["questionCount"]), (201, 2))
+        upload_id = upload["id"]
+        drafts = self.call(f"/api/uploads/{upload_id}/drafts", user="teacher")[1]
+        self.assertEqual([draft["number"] for draft in drafts], [1, 2])
+        draft_id = drafts[0]["id"]
+        self.assertEqual(self.call(f"/api/drafts/{draft_id}", "PATCH", {"expectedVersion": 1, "reviewed": True}, user="teacher")[0], 403)
+        self.assertEqual(self.call(f"/api/drafts/{draft_id}/publish", "POST")[0], 400)
+        status, updated = self.call(f"/api/drafts/{draft_id}", "PATCH", {"expectedVersion": 1, "reviewed": True,
+            "answerHtml": "<math><mn>7</mn></math>", "analysisHtml": "<math><mrow><mn>12</mn><mo>-</mo><mn>5</mn><mo>=</mo><mn>7</mn></mrow></math>"})
+        self.assertEqual((status, updated["version"]), (200, 2))
+        self.assertEqual(self.call(f"/api/drafts/{draft_id}/publish", "POST")[1]["inserted"], 1)
+        self.assertEqual(self.call(f"/api/uploads/{upload_id}/publish", "POST")[0], 400)
+        self.assertEqual(self.call(f"/api/questions/{draft_id}", user="teacher")[1]["status"], "已入库")
+        self.assertEqual(self.call("/api/users", user="teacher")[0], 403)
+        status, user = self.call("/api/users", "POST", {"username": "17623308728", "password": "sample-six"})
+        self.assertEqual((status, user["role"]), (201, "teacher"))
+        self.assertEqual(self.call("/api/users/17623308728", "PATCH", {"active": False})[0], 200)
+        self.assertEqual(self.call("/api/questions", user="17623308728", password="sample-six")[0], 401)
+
+    def test_photo_upload_and_crop_stays_in_draft(self):
+        from PIL import Image, ImageDraw, ImageFont
+
+        image = Image.new("RGB", (1300, 320), "white")
+        draw = ImageDraw.Draw(image)
+        font = ImageFont.truetype("C:/Windows/Fonts/msyh.ttc", 46)
+        draw.text((35, 55), "1、计算 3+4 的值。", font=font, fill="black")
+        binary = io.BytesIO()
+        image.save(binary, format="PNG")
+        status, upload = self.call("/api/uploads", "POST", {"filename": "photo.png", "contentBase64": base64.b64encode(binary.getvalue()).decode()})
+        self.assertEqual(status, 201)
+        draft = self.call(f"/api/uploads/{upload['id']}/drafts")[1][0]
+        self.assertTrue(draft["pageImage"].endswith("page-001.png"))
+        status, cropped = self.call(f"/api/drafts/{draft['id']}/crop", "POST", {"left": .1, "top": .1, "width": .6, "height": .7})
+        self.assertEqual(status, 200)
+        self.assertIn("crop-", cropped["figureHtml"])
+        self.assertFalse(cropped["reviewed"])
 
 
 if __name__ == "__main__":
