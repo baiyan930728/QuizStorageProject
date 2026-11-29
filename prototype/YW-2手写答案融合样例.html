@@ -12,7 +12,7 @@
 </style>
 </head>
 <body><main class="shell">
-<header class="head"><div class="meta">题库录入样例 · 五年级秋季刷题 6-YW-2 · 来源 YW</div><h1>完整试卷录入结果</h1><p>16 个录入条目（计算题含 6 小题） · 满分 100 分 · 五年级 · 题目 PDF 与手写解析 PDF 配对</p><div class="note">题干按原卷完整展示。手写解析只参与答案与解析的生成；原卷图像默认收起，点击后才展开核对。生成的答案需教师确认。</div><div class="batch-actions"><button id="bulkImport" class="primary" type="button">一键导入本批全部（16）</button><button id="exportImported" type="button">导出已入库 JSON</button><span id="batchState" class="batch-state" aria-live="polite">本批尚未入库</span></div></header>
+<header class="head"><div class="meta">题库录入样例 · 五年级秋季刷题 6-YW-2 · 来源 YW</div><h1>完整试卷录入结果</h1><p>16 个录入条目（计算题含 6 小题） · 满分 100 分 · 五年级 · 题目 PDF 与手写解析 PDF 配对</p><div class="note">题干按原卷完整展示。手写解析只参与答案与解析的生成；原卷图像默认收起，点击后才展开核对。生成的答案需教师确认。</div><div class="batch-actions"><button id="bulkImport" class="primary" type="button">一键导入本批全部（16）</button><button id="exportImported" type="button">导出已入库 JSON</button><a href="题库管理.html">查看共享题库</a><span id="batchState" class="batch-state" aria-live="polite">本批尚未入库</span></div></header>
 <div id="list"></div>
 </main>
 <script>
@@ -67,10 +67,15 @@ const stems={
 16:`书店举行购书优惠活动：① 一次性购书不超过 ${result(N(100))} 元，不享受打折优惠；② 一次性购书超过 ${result(N(100))} 元但不超过 ${result(N(200))} 元，一律按原价打九折；③ 一次性购书超过 ${result(N(200))} 元，一律按原价打七折。小丽在这次活动中，两次购书总共付款 ${result(N(229.4))} 元，第二次购书原价是第一次购书原价的 ${result(N(3))} 倍，求小丽这两次购书原价的总和是多少元。`
 };
 const figures={3:geo3,9:geo9,10:table10,11:calc11.map((x,i)=>`<div class="mathline">（${i+1}）${x}</div>`).join(''),14:'<div class="diagram" style="max-width:235px"><img src="YW2题目图/Q14-例图.png" alt="第14题原卷给出的灰色八格例图"></div>'};
-const bankKey='math-question-bank-v1', batchId='五年级秋季刷题6-YW-2';
+const bankKey='math-question-bank-v1', batchId='五年级秋季刷题6-YW-2', serverMode=location.protocol==='http:'||location.protocol==='https:';
 let bank=[];
-try{const stored=JSON.parse(localStorage.getItem(bankKey)||'[]');bank=Array.isArray(stored)?stored:[]}catch(_){bank=[]}
-const isImported=n=>bank.some(record=>record.id===`YW-2-${n}`);
+if(!serverMode)try{const stored=JSON.parse(localStorage.getItem(bankKey)||'[]');bank=Array.isArray(stored)?stored:[]}catch(_){bank=[]}
+const isImported=n=>bank.some(record=>record.id===`YW-2-${n}`&&record.status==='已入库');
+async function refreshServer(){
+ const response=await fetch('/api/questions?batch_id='+encodeURIComponent(batchId),{credentials:'same-origin'});
+ if(!response.ok)throw Error('读取题库失败：HTTP '+response.status);
+ bank=await response.json();draw();
+}
 function plainText(html){
  const box=document.createElement('div');box.innerHTML=html;
  box.querySelectorAll('mfrac').forEach(el=>{const parts=[...el.children];el.replaceWith(`${parts[0]?.textContent||''}/${parts[1]?.textContent||''}`)});
@@ -93,11 +98,27 @@ function updateBatchState(){
  document.getElementById('bulkImport').textContent=count===data.length?'本批已全部入库':`一键导入本批全部（剩余 ${data.length-count}）`;
  document.getElementById('bulkImport').disabled=count===data.length;
 }
-function importNumbers(numbers){
+async function importNumbers(numbers){
  const selected=data.filter(q=>numbers.includes(q.n)&&!isImported(q.n));
  const invalid=selected.filter(q=>!stems[q.n]||!q.ans||!q.steps||!q.topic||!q.difficulty||q.review);
  if(invalid.length){alert(`第 ${invalid.map(q=>q.n).join('、')} 题缺少完整题干、答案、分类或仍需复核，本次未导入。`);return}
  if(!selected.length){alert('所选题目已经入库，没有重复导入。');return}
+ if(serverMode){
+  try{
+   const fresh=selected.filter(q=>!bank.some(r=>r.id===`YW-2-${q.n}`));
+   if(fresh.length){
+    const response=await fetch('/api/batches/import',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({questions:fresh.map(recordFor)})});
+    const result=await response.json();if(!response.ok)throw Error(result.error||`HTTP ${response.status}`);
+   }
+   for(const q of selected.filter(q=>bank.some(r=>r.id===`YW-2-${q.n}`))){
+    const old=bank.find(r=>r.id===`YW-2-${q.n}`);
+    const response=await fetch('/api/questions/'+encodeURIComponent(old.id),{method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedVersion:old.version,status:'已入库'})});
+    const result=await response.json();if(!response.ok)throw Error(result.error||`HTTP ${response.status}`);
+   }
+   await refreshServer();
+  }catch(error){alert('服务器入库失败：'+error.message);await refreshServer().catch(()=>{})}
+  return;
+ }
  if(saveBank([...bank,...selected.map(recordFor)])){draw();document.getElementById('batchState').textContent=`已导入 ${selected.length} 条；本批累计 ${data.filter(q=>isImported(q.n)).length} 条`}
 }
 // Answer-page images are intentionally loaded only when a teacher expands the original-page panel.
@@ -115,11 +136,15 @@ document.getElementById('exportImported').addEventListener('click',()=>{
  const url=URL.createObjectURL(new Blob([JSON.stringify(rows,null,2)],{type:'application/json;charset=utf-8'}));
  const a=document.createElement('a');a.href=url;a.download='YW-2已入库题目.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
-list.addEventListener('click',event=>{
+list.addEventListener('click',async event=>{
  const button=event.target.closest('button[data-action="toggle"]');if(!button)return;
  const number=Number(button.dataset.number);
- if(isImported(number)){if(saveBank(bank.filter(record=>record.id!==`YW-2-${number}`)))draw()}
+ if(isImported(number)){
+  if(serverMode){const old=bank.find(r=>r.id===`YW-2-${number}`);try{const response=await fetch('/api/questions/'+encodeURIComponent(old.id),{method:'PATCH',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedVersion:old.version,status:'待审核'})});const result=await response.json();if(!response.ok)throw Error(result.error);await refreshServer()}catch(error){alert('退回审核失败：'+error.message)}}
+  else if(saveBank(bank.filter(record=>record.id!==`YW-2-${number}`)))draw()
+ }
  else importNumbers([number]);
 });
 draw();
+if(serverMode)refreshServer().catch(error=>{document.getElementById('batchState').textContent=error.message});
 </script></body></html>
