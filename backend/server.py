@@ -16,6 +16,7 @@ import secrets
 import shutil
 import sqlite3
 import sys
+import threading
 import time
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -24,6 +25,7 @@ from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from ingest import MAX_UPLOAD, extract
+from pairing import prepare_drafts
 from ai_assist import available as ai_available, suggest as ai_suggest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -139,6 +141,12 @@ def initialize(db: sqlite3.Connection) -> None:
     """)
     if not any(row[1] == "active" for row in db.execute("PRAGMA table_info(users)")):
         db.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+    upload_columns = {row[1] for row in db.execute("PRAGMA table_info(uploads)")}
+    for column, definition in (("answer_filename", "TEXT NOT NULL DEFAULT ''"),
+                               ("answer_ext", "TEXT NOT NULL DEFAULT ''"),
+                               ("mode", "TEXT NOT NULL DEFAULT 'question_only'")):
+        if column not in upload_columns:
+            db.execute(f"ALTER TABLE uploads ADD COLUMN {column} {definition}")
     stamp = now()
     for primary in PRIMARY_TAGS:
         db.execute("INSERT OR IGNORE INTO tags(parent_id,name,created_at) VALUES (NULL,?,?)", (primary, stamp))
@@ -217,6 +225,54 @@ def draft_record(row: sqlite3.Row) -> dict:
             "version": row["version"], "status": row["status"], **json.loads(row["data_json"])}
 
 
+def suggest_draft(db: sqlite3.Connection, row: sqlite3.Row, *, only_untouched: bool = False) -> dict:
+    if only_untouched and row["version"] != 1:
+        return draft_record(row)
+    draft = draft_record(row)
+    folder = ROOT / "data" / "uploads" / row["upload_id"]
+    image = folder / Path(draft["pageImage"]).name if draft.get("pageImage") else None
+    answer_image = folder / Path(draft["answerPageImage"]).name if draft.get("answerPageImage") else None
+    names = [r[0] for r in db.execute("SELECT name FROM tags WHERE parent_id IS NOT NULL AND active=1 ORDER BY id")]
+    suggestion = ai_suggest(draft, image, names, answer_image)
+    data = json.loads(row["data_json"])
+    data["aiSuggestion"] = suggestion
+    data["aiStatus"] = "已生成，待人工审核"
+    for key in ("topic", "difficulty", "secondaryTags"):
+        if suggestion.get(key):
+            data[key] = suggestion[key]
+    for key in ("answerHtml", "analysisHtml", "handwrittenMethod"):
+        if suggestion.get(key) and not data.get(key):
+            data[key] = suggestion[key]
+    if draft.get("mode") == "answer_only" and suggestion.get("stemHtml") and not data.get("stemHtml"):
+        data["stemHtml"] = suggestion["stemHtml"]
+    data["reviewed"] = False
+    condition = " AND version=1" if only_untouched else ""
+    db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?" + condition,
+               (json.dumps(data, ensure_ascii=False), now(), row["id"]))
+    db.commit()
+    fresh = db.execute("SELECT * FROM drafts WHERE id=?", (row["id"],)).fetchone()
+    return draft_record(fresh)
+
+
+def generate_upload_answers(db_path: Path, upload_id: str) -> None:
+    # Work outside the HTTP request; slow model calls never hold the upload response.
+    with database(db_path) as db:
+        ids = [r[0] for r in db.execute("SELECT id FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,))]
+    for draft_id in ids:
+        with database(db_path) as db:
+            row = db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()
+            if not row or row["version"] != 1:
+                continue
+            try:
+                suggest_draft(db, row, only_untouched=True)
+            except Exception as error:
+                data = json.loads(row["data_json"])
+                data["aiStatus"] = "生成失败，请重试：" + str(error)[:180]
+                db.execute("UPDATE drafts SET data_json=?,updated_at=? WHERE id=? AND version=1",
+                           (json.dumps(data, ensure_ascii=False), now(), draft_id))
+                db.commit()
+
+
 def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) -> dict:
     if not rows:
         raise ValueError("没有待入库题目")
@@ -232,7 +288,7 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
                   "difficulty": draft.get("difficulty", ""), "stemHtml": draft.get("stemHtml", ""),
                   "figureHtml": draft.get("figureHtml", ""), "answerHtml": draft.get("answerHtml", ""),
                   "analysisHtml": draft.get("analysisHtml", ""), "paperImage": draft.get("pageImage", ""),
-                  "answerImage": "", "verification": "人工核对", "status": "已入库"}
+                  "answerImage": draft.get("answerPageImage", ""), "verification": "人工核对", "status": "已入库"}
         validate_record(record)
         prepared.append((row, record))
     if not prepared:
@@ -243,8 +299,9 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
     for row, q in prepared:
         db.execute("""INSERT INTO questions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (q["id"], q["batchId"], q["number"], q["source"], q["topic"], q["difficulty"],
-                    q["stemHtml"], q["figureHtml"], q["answerHtml"], q["analysisHtml"], "", "人工核对",
-                    q["paperImage"], "", "已入库", 1, stamp, stamp))
+                    q["stemHtml"], q["figureHtml"], q["answerHtml"], q["analysisHtml"],
+                    json.loads(row["data_json"]).get("handwrittenMethod", ""), "人工核对",
+                    q["paperImage"], q["answerImage"], "已入库", 1, stamp, stamp))
         import_topic_tags(db, q["id"], q["topic"])
         selected = json.loads(row["data_json"]).get("secondaryTags", [])
         if isinstance(selected, list) and selected:
@@ -461,42 +518,70 @@ def make_handler(db_path: Path, control_token: str | None = None):
                             db.commit()
                             return self.respond(201, {"username": username, "role": "teacher", "active": 1})
                         if path == "/api/uploads":
-                            body = self.body_json(limit=MAX_UPLOAD * 2)
-                            filename, encoded = body.get("filename"), body.get("contentBase64")
-                            if not isinstance(filename, str) or not filename.strip() or not isinstance(encoded, str):
-                                raise ValueError("文件名称或内容无效")
-                            filename = Path(filename).name[:180]
-                            ext = Path(filename).suffix.lower()
-                            if ext not in {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}:
-                                raise ValueError("支持 PDF、DOCX 和常见照片格式")
-                            try:
-                                content = base64.b64decode(encoded, validate=True)
-                            except binascii.Error:
-                                raise ValueError("文件编码无效")
-                            if not content or len(content) > MAX_UPLOAD:
-                                raise ValueError("单个文件不能超过 30 MB")
+                            body = self.body_json(limit=MAX_UPLOAD * 3)
+                            question_file = body.get("questionFile")
+                            answer_file = body.get("answerFile")
+                            if question_file is None and answer_file is None and body.get("filename"):
+                                question_file = body  # Compatible with existing single-file clients.
+                            if not question_file and not answer_file:
+                                raise ValueError("请选择题目卷或答案卷")
+                            def decode_file(item):
+                                if item is None:
+                                    return None
+                                filename, encoded = item.get("filename"), item.get("contentBase64")
+                                if not isinstance(filename, str) or not filename.strip() or not isinstance(encoded, str):
+                                    raise ValueError("文件名称或内容无效")
+                                filename = Path(filename).name[:180]
+                                ext = Path(filename).suffix.lower()
+                                if ext not in {".pdf", ".docx", ".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}:
+                                    raise ValueError("支持 PDF、DOCX 和常见照片格式")
+                                try:
+                                    content = base64.b64decode(encoded, validate=True)
+                                except binascii.Error:
+                                    raise ValueError("文件编码无效")
+                                if not content or len(content) > MAX_UPLOAD:
+                                    raise ValueError("单个文件不能超过 30 MB")
+                                return filename, ext, content
+                            question_input, answer_input = decode_file(question_file), decode_file(answer_file)
+                            mode = "paired" if question_input and answer_input else "question_only" if question_input else "answer_only"
+                            filename, ext = (question_input or answer_input)[:2]
                             upload_id = secrets.token_hex(16)
                             folder = ROOT / "data" / "uploads" / upload_id
                             folder.mkdir(parents=True)
-                            original = folder / ("original" + ext)
-                            original.write_bytes(content)
                             try:
-                                drafts = extract(original, folder)
+                                question_drafts, answer_drafts = [], []
+                                if question_input:
+                                    original = folder / ("original" + question_input[1])
+                                    original.write_bytes(question_input[2])
+                                    question_drafts = extract(original, folder)
+                                if answer_input:
+                                    answer_folder = folder / "answer"
+                                    answer_folder.mkdir()
+                                    answer_original = answer_folder / ("original" + answer_input[1])
+                                    answer_original.write_bytes(answer_input[2])
+                                    answer_drafts = extract(answer_original, answer_folder)
+                                    shutil.copyfile(answer_original, folder / ("answer-original" + answer_input[1]))
+                                drafts = prepare_drafts(question_drafts, answer_drafts, folder, upload_id, mode)
                                 if not drafts:
                                     raise ValueError("没有提取到可读题目，请检查文件")
                             except Exception:
                                 shutil.rmtree(folder)
                                 raise
                             stamp = now()
-                            db.execute("INSERT INTO uploads VALUES (?,?,?,?,?,?,?)", (upload_id, filename, ext, "待审核", len(drafts), actor["username"], stamp))
+                            db.execute("""INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,answer_filename,answer_ext,mode)
+                                          VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                                       (upload_id, filename, ext, "待审核", len(drafts), actor["username"], stamp,
+                                        answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode))
                             for ordinal, draft in enumerate(drafts, 1):
                                 draft["source"] = Path(filename).stem[:80]
                                 draft["reviewed"] = False
-                                draft["pageImage"] = f"/api/uploads/{upload_id}/files/{draft['image']}" if draft["image"] else ""
+                                draft["pageImage"] = f"/api/uploads/{upload_id}/files/{draft['image']}" if draft["image"] and question_input else ""
                                 draft.pop("image", None)
                                 db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,?)", (f"{upload_id}-{ordinal:03}", upload_id, ordinal, 1, "待审核", json.dumps(draft, ensure_ascii=False), stamp))
                             db.commit()
-                            return self.respond(201, {"id": upload_id, "filename": filename, "questionCount": len(drafts), "status": "待审核"})
+                            if ai_available():
+                                threading.Thread(target=generate_upload_answers, args=(db_path, upload_id), daemon=True).start()
+                            return self.respond(201, {"id": upload_id, "filename": filename, "questionCount": len(drafts), "mode": mode, "status": "待审核"})
                         if path.startswith("/api/drafts/") and path.endswith("/crop"):
                             from PIL import Image
                             draft_id = unquote(path[len("/api/drafts/"):-len("/crop")])
@@ -531,22 +616,7 @@ def make_handler(db_path: Path, control_token: str | None = None):
                                 return self.respond(404, {"error": "待审草稿不存在"})
                             if not ai_available():
                                 return self.respond(503, {"error": "服务器尚未配置 AI 模型和 API 密钥"})
-                            draft = draft_record(row)
-                            image = ROOT / "data" / "uploads" / row["upload_id"] / Path(draft["pageImage"]).name if draft.get("pageImage") else None
-                            names = [r[0] for r in db.execute("SELECT name FROM tags WHERE parent_id IS NOT NULL AND active=1 ORDER BY id")]
-                            suggestion = ai_suggest(draft, image, names)
-                            data = json.loads(row["data_json"])
-                            data["aiSuggestion"] = suggestion
-                            for key in ("topic", "difficulty", "secondaryTags"):
-                                if suggestion.get(key):
-                                    data[key] = suggestion[key]
-                            for key in ("answerHtml", "analysisHtml"):
-                                if not data.get(key):
-                                    data[key] = suggestion[key]
-                            data["reviewed"] = False
-                            db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?", (json.dumps(data, ensure_ascii=False), now(), draft_id))
-                            db.commit()
-                            return self.respond(200, draft_record(db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()))
+                            return self.respond(200, suggest_draft(db, row))
                         if path.startswith("/api/uploads/") and path.endswith("/publish"):
                             upload_id = path[len("/api/uploads/"):-len("/publish")]
                             rows = db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,)).fetchall()

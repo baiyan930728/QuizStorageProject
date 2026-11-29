@@ -153,6 +153,36 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/users/17623308728", "PATCH", {"active": False})[0], 200)
         self.assertEqual(self.call("/api/questions", user="17623308728", password="sample-six")[0], 401)
 
+    def test_question_and_answer_upload_preserves_stems_and_pairs_by_number(self):
+        from docx import Document
+
+        def document_file(lines, name):
+            document = Document()
+            for line in lines:
+                document.add_paragraph(line)
+            binary = io.BytesIO()
+            document.save(binary)
+            return {"filename": name, "contentBase64": base64.b64encode(binary.getvalue()).decode()}
+
+        questions = document_file(["1、甲有 12 个苹果，乙有 5 个，甲比乙多多少个？",
+                                   "2、计算 3 + 4 的值。"], "题目.docx")
+        answers = document_file(["1、先列出甲乙数量，12 减 5 等于 7 个。",
+                                 "2、3 加 4 得 7。"], "答案.docx")
+        status, upload = self.call("/api/uploads", "POST", {"questionFile": questions, "answerFile": answers})
+        self.assertEqual((status, upload["mode"], upload["questionCount"]), (201, "paired", 2))
+        drafts = self.call(f"/api/uploads/{upload['id']}/drafts")[1]
+        self.assertIn("苹果", drafts[0]["stemHtml"])
+        self.assertNotIn("12 减 5", drafts[0]["stemHtml"])
+        self.assertIn("12 减 5", drafts[0]["answerReference"])
+        self.assertEqual(drafts[0]["answerMatchStatus"], "按题号配对")
+        self.assertFalse(drafts[0]["reviewed"])
+        status, answer_only = self.call("/api/uploads", "POST", {"answerFile": answers})
+        self.assertEqual((status, answer_only["mode"]), (201, "answer_only"))
+        draft = self.call(f"/api/uploads/{answer_only['id']}/drafts")[1][0]
+        self.assertEqual(draft["stemHtml"], "")
+        self.assertIn("12 减 5", draft["answerReference"])
+        self.assertEqual(self.call(f"/api/drafts/{draft['id']}/publish", "POST")[0], 400)
+
     def test_photo_upload_and_crop_stays_in_draft(self):
         from PIL import Image, ImageDraw, ImageFont
 
