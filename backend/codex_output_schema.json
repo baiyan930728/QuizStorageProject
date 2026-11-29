@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "draftId": {"type": "string"},
+          "stemHtml": {"type": "string"},
+          "answerHtml": {"type": "string"},
+          "analysisHtml": {"type": "string"},
+          "topic": {"type": "string"},
+          "difficulty": {"type": "string"},
+          "secondaryTags": {"type": "array", "items": {"type": "string"}},
+          "handwrittenMethod": {"type": "string"},
+          "methodUsed": {"type": "string"},
+          "methodDecision": {"type": "string"},
+          "notes": {"type": "string"},
+          "confidence": {"type": "string"},
+          "checkExpression": {"type": "string"},
+          "checkResult": {"type": "string"}
+        },
+        "required": ["draftId", "stemHtml", "answerHtml", "analysisHtml", "topic", "difficulty", "secondaryTags", "handwrittenMethod", "methodUsed", "methodDecision", "notes", "confidence", "checkExpression", "checkResult"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["questions"],
+  "additionalProperties": false
+}

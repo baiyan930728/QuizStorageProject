@@ -59,7 +59,7 @@ def start() -> int:
             return 1
     token = secrets.token_urlsafe(32)
     command = [sys.executable, str(ROOT / "backend" / "server.py"), "serve", "--db", str(DB),
-               "--host", "127.0.0.1", "--port", str(PORT), "--control-token", token]
+               "--host", "127.0.0.1", "--port", str(PORT), "--control-token", token, "--codex-assist"]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with LOG.open("ab") as log:
         process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=flags)
