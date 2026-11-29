@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOTYPE = ROOT / "prototype"
@@ -117,7 +117,7 @@ def validate_record(item: object) -> dict:
     return item
 
 
-def make_handler(db_path: Path):
+def make_handler(db_path: Path, control_token: str | None = None):
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(PROTOTYPE), **kwargs)
@@ -186,12 +186,19 @@ def make_handler(db_path: Path):
                     return self.respond(404, {"error": "接口不存在"})
             if url.path == "/":
                 self.send_response(302)
-                self.send_header("Location", "/YW-2手写答案融合样例.html")
+                self.send_header("Location", "/" + quote("YW-2手写答案融合样例.html"))
                 self.end_headers()
                 return
             return super().do_GET()
 
         def do_POST(self):
+            if urlparse(self.path).path == "/api/internal/shutdown":
+                import threading
+                if self.client_address[0] not in ("127.0.0.1", "::1") or not control_token or not hmac.compare_digest(self.headers.get("X-Control-Token", ""), control_token):
+                    return self.respond(403, {"error": "不允许关闭服务"})
+                self.respond(200, {"stopping": True})
+                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                return
             if urlparse(self.path).path != "/api/batches/import":
                 return self.respond(404, {"error": "接口不存在"})
             with database(db_path) as db:
@@ -288,6 +295,7 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--user")
     parser.add_argument("--role", choices=("admin", "teacher"), default="teacher")
+    parser.add_argument("--control-token")
     args = parser.parse_args()
     with database(args.db) as db:
         initialize(db)
@@ -307,9 +315,12 @@ def main():
             return
         if not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
             raise SystemExit("先运行 init-admin 创建管理员")
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db, args.control_token))
     print(f"QuizStorage: http://{args.host}:{args.port}/")
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
 
 
 if __name__ == "__main__":

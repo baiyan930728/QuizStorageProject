@@ -70,6 +70,14 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/batches/import", "POST", {"questions": [self.sample(1), bad]})[0], 400)
         self.assertEqual(self.call("/api/questions")[1], [])
 
+    def test_home_redirect_serves_chinese_filename(self):
+        token = base64.b64encode(b"admin:admin-password-123").decode()
+        req = Request(f"http://127.0.0.1:{self.server.server_port}/", headers={"Authorization": "Basic " + token})
+        with urlopen(req) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("%E6%89%8B", response.url)
+            self.assertIn(b"<!doctype html>", response.read(100).lower())
+
 
 if __name__ == "__main__":
     unittest.main()

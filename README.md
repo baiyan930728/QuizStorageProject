@@ -6,6 +6,9 @@
 
 需要 Python 3.11 或更新版本，不需安装第三方包。在仓库根目录执行：
 
+Windows 上也可直接双击仓库根目录的 `启动服务.cmd`；首次启动会要求设置管理员密码。服务在后台运行，双击 `关闭服务.cmd` 可安全关闭。启动日志位于 `data/server.log`。
+如果之前在黑色终端里手动运行了旧版服务，先在那个窗口按 `Ctrl+C` 关闭，再双击启动脚本；关闭脚本仅管理它自己启动的后台服务。
+
 ```powershell
 python backend/server.py init-admin --user admin
 python backend/server.py serve --host 127.0.0.1 --port 8000
