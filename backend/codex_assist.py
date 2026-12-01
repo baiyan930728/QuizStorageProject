@@ -22,6 +22,7 @@ SKILL = Path.home() / ".codex" / "skills" / "olympiad-math" / "SKILL.md"
 PRIMARY = {"计算", "几何", "行程", "数论", "计数", "杂题", "应用题", "材料题"}
 DIFFICULTY = {"易", "较易", "中档", "较难", "难", "很难"}
 ALLOWED = {"p", "br", "div", "span", "strong", "em", "b", "i", "ul", "ol", "li",
+           "table", "thead", "tbody", "tr", "th", "td", "caption",
            "math", "mrow", "mn", "mi", "mo", "mfrac", "msqrt", "mroot", "msup",
            "msub", "msubsup", "mtext", "mtable", "mtr", "mtd", "mover", "munder",
            "munderover", "menclose", "mspace", "mstyle", "mfenced"}
@@ -83,8 +84,14 @@ def initialize(db) -> None:
         upload_id TEXT PRIMARY KEY REFERENCES uploads(id),
         status TEXT NOT NULL, done_count INTEGER NOT NULL DEFAULT 0,
         total_count INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
+        stage TEXT NOT NULL DEFAULT '', priority INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL
     )""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(codex_jobs)")}
+    if "stage" not in columns:
+        db.execute("ALTER TABLE codex_jobs ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
+    if "priority" not in columns:
+        db.execute("ALTER TABLE codex_jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
 
 
 def enqueue(db, upload_id: str, stamp: str) -> dict:
@@ -94,13 +101,14 @@ def enqueue(db, upload_id: str, stamp: str) -> dict:
     existing = db.execute("SELECT status FROM codex_jobs WHERE upload_id=?", (upload_id,)).fetchone()
     if existing and existing[0] in ("queued", "running"):
         return job_record(db, upload_id)
-    db.execute("""INSERT INTO codex_jobs(upload_id,status,done_count,total_count,error,created_at,updated_at)
-                  VALUES (?, 'queued',0,?,'',?,?) ON CONFLICT(upload_id) DO UPDATE SET
-                  status='queued',done_count=0,total_count=excluded.total_count,error='',updated_at=excluded.updated_at""",
+    db.execute("""INSERT INTO codex_jobs(upload_id,status,done_count,total_count,error,stage,created_at,updated_at)
+                  VALUES (?, 'queued',0,?,'','等待逐页识别',?,?) ON CONFLICT(upload_id) DO UPDATE SET
+                  status='queued',done_count=0,total_count=excluded.total_count,error='',stage='等待逐页识别',updated_at=excluded.updated_at""",
                (upload_id, count, stamp, stamp))
     for row in db.execute("SELECT id,data_json FROM drafts WHERE upload_id=? AND status!='已入库'", (upload_id,)).fetchall():
         data = json.loads(row["data_json"])
         data["codexStatus"] = "排队中"
+        data["codexNeedsRegeneration"] = True
         db.execute("UPDATE drafts SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
     db.commit()
     return job_record(db, upload_id)
@@ -113,7 +121,13 @@ def job_record(db, upload_id: str) -> dict | None:
 
 def _image_for(draft: dict, folder: Path, kind: str) -> Path | None:
     if kind == "question":
-        url = draft.get("pageImage", "")
+        url = draft.get("questionCropImage") or draft.get("pageImage", "")
+        candidate = folder / Path(url).name if url else None
+    elif kind == "figure":
+        url = draft.get("figureCropImage", "")
+        candidate = folder / Path(url).name if url else None
+    elif kind == "answer_crop":
+        url = draft.get("answerCropImage", "")
         candidate = folder / Path(url).name if url else None
     else:
         url = draft.get("answerPageImage", "")
@@ -132,14 +146,19 @@ def prompt_for(drafts: list[dict], has_answer: bool) -> str:
               "warnings": d.get("warnings", [])} for d in drafts]
     return (
         "你在为小学奥数题库制作待管理员审核的草稿。只处理下面列出的题号与 draftId，严格返回结构化 JSON。"
-        "附件顺序：先题目卷页面，后答案卷页面（若有）；答案卷页可能与题目卷页号不同，请逐题按题号和内容寻找对应解析，不能张冠李戴。"
+        "附件顺序：先每题裁剪的题目图片，再单独的题图（若有），接着是对应的手写答案裁剪图（若有），最后是答案卷页面（若有）。"
+        "答案卷页可能与题目卷页号不同，请逐题按题号和内容寻找对应解析，不能张冠李戴。"
+        "currentStem 是已按原页逐题重录的题干，应优先保留；只有核对裁剪图后发现确切错误才能修改。"
         "PDF 文字层中的私有公式字形可能显示为方框；必须看原页图片核对，"
         "把确认的公式用 MathML 重录，绝不把方框保留为正式题干。不能确认时保留疑点并将 confidence 设为 low。"
         "答案卷的文字和手写只用于解法，题干以题目卷为准；仅有答案卷时，只有确实可见完整题干才生成题干。"
         "有答案卷时，95% 的目标是沿用可辨认且正确的原解析方法，补全省略的计算和推理。"
         "仅当原方法无法辨认或明显错误时才独立解题；methodUsed 填 reference 或 independent，methodDecision 说明依据。"
         "无答案卷时按小学奥数常用方法独立解题。算术法合适时优先算术法，浓度题适用时用浓度三角；必要时再用方程。"
-        "独立核验算术与结果；遇到适合符号计算的式子优先用本机 SymPy 复算，再把核验式与结果写入 checkExpression/checkResult。"
+        "独立核验算术与结果；把可核验的原式写入 checkExpression、最终数值写入 checkResult。"
+        "核验式必须是 Python 表达式，限整数、小数、四则运算、乘方、比较、条件表达式，以及 sum(表达式 for n in range(起点,终点))；"
+        "不得写数学排版符号、中文、等号链、带分数、函数名或结果说明。例如分数写 3/4，带分数写 1+3/4。"
+        "若题目无法表达成受支持的核验式，两字段留空并在 notes 写明需人工核算；不要假称已经运行 SymPy。"
         "分类讨论检查不重不漏；题意不清不得编造。"
         "stemHtml、answerHtml、analysisHtml 仅用简单 HTML 与 MathML；所有方程、分数、比例、代数式和几何符号用 MathML。"
         "解析按关键推理分成短 <p> 段，不写第一步、第二步。选择题保留 A/B/C/D 标号并准确重录选项。"
@@ -155,6 +174,7 @@ def prompt_for(drafts: list[dict], has_answer: bool) -> str:
 
 def validate_response(payload: dict, drafts: list[dict]) -> list[dict]:
     from server import SECONDARY_TAGS
+    from math_check import verify
     if not isinstance(payload, dict) or not isinstance(payload.get("questions"), list):
         raise ValueError("Codex 返回结果不是题目列表")
     expected = {d["id"] for d in drafts}
@@ -179,6 +199,7 @@ def validate_response(payload: dict, drafts: list[dict]) -> list[dict]:
             item[key] = safe_markup(item[key])
         allowed_tags = set(SECONDARY_TAGS[item["topic"]])
         item["secondaryTags"] = [x for x in item["secondaryTags"] if isinstance(x, str) and x in allowed_tags][:5]
+        item["symbolicCheck"] = verify(item["checkExpression"], item["checkResult"])
         clean.append(item)
     return clean
 
@@ -203,9 +224,24 @@ def run_group(drafts: list[dict], folder: Path, has_answer: bool,
         if image and str(image) not in seen:
             command += ["--image", str(image)]
             seen.add(str(image))
+    for draft in drafts:
+        image = _image_for(draft, folder, "figure")
+        if image and str(image) not in seen:
+            command += ["--image", str(image)]
+            seen.add(str(image))
     if has_answer:
+        aligned = all(_image_for(draft, folder, "answer_crop") for draft in drafts)
+        if aligned:
+            for draft in drafts:
+                image = _image_for(draft, folder, "answer_crop")
+                if str(image) not in seen:
+                    command += ["--image", str(image)]
+                    seen.add(str(image))
         answer_pages = sorted((folder / "answer").glob("page-*.png"))
-        if len(answer_pages) <= 6:
+        if aligned:
+            images = [answer_pages[int(draft.get("page", 1)) - 1] for draft in drafts
+                      if 1 <= int(draft.get("page", 1)) <= len(answer_pages)]
+        elif len(answer_pages) <= 6:
             images = answer_pages
         else:
             images = [image for draft in drafts if (image := _image_for(draft, folder, "answer"))]
@@ -270,7 +306,7 @@ class Runner:
         from server import database
         while not self.stopping.is_set():
             with database(self.db_path) as db:
-                job = db.execute("SELECT upload_id FROM codex_jobs WHERE status='queued' ORDER BY created_at LIMIT 1").fetchone()
+                job = db.execute("SELECT upload_id FROM codex_jobs WHERE status='queued' ORDER BY priority DESC,created_at LIMIT 1").fetchone()
             if job:
                 self._process(job[0])
             else:
@@ -279,26 +315,47 @@ class Runner:
 
     def _process(self, upload_id: str):
         from server import database, now
+        from page_transcription import rebuild_upload
         with database(self.db_path) as db:
             upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
             if not upload:
                 db.execute("DELETE FROM codex_jobs WHERE upload_id=?", (upload_id,))
                 db.commit()
                 return
-            rows = db.execute("SELECT * FROM drafts WHERE upload_id=? AND status!='已入库' ORDER BY ordinal", (upload_id,)).fetchall()
-            db.execute("UPDATE codex_jobs SET status='running',done_count=0,updated_at=? WHERE upload_id=?", (now(), upload_id))
+            db.execute("UPDATE codex_jobs SET status='running',done_count=0,error='',stage='逐页识别题目',updated_at=? WHERE upload_id=?", (now(), upload_id))
             db.commit()
+        def progress(stage):
+            with database(self.db_path) as db:
+                db.execute("UPDATE codex_jobs SET stage=?,updated_at=? WHERE upload_id=?", (stage, now(), upload_id))
+                db.commit()
+        try:
+            rebuild_upload(self.db_path, upload_id, progress, lambda p: setattr(self, "process", p))
+        except Exception as error:
+            with database(self.db_path) as db:
+                db.execute("UPDATE codex_jobs SET status='partial',error=?,stage='逐页识别失败',updated_at=? WHERE upload_id=?",
+                           (str(error)[:1000], now(), upload_id))
+                db.commit()
+            return
+        with database(self.db_path) as db:
+            all_rows = db.execute("SELECT * FROM drafts WHERE upload_id=? AND status!='已入库' ORDER BY ordinal", (upload_id,)).fetchall()
+            rows = [row for row in all_rows if json.loads(row["data_json"]).get("codexNeedsRegeneration", True)
+                    or not json.loads(row["data_json"]).get("codexSuggestion")]
         groups = []
         for row in rows:
             data = json.loads(row["data_json"])
             if not groups or len(groups[-1]) >= 3 or json.loads(groups[-1][0]["data_json"]).get("page") != data.get("page"):
                 groups.append([])
             groups[-1].append(row)
-        done, errors = 0, []
+        done, errors = len(all_rows) - len(rows), []
+        with database(self.db_path) as db:
+            db.execute("UPDATE codex_jobs SET done_count=?,total_count=?,updated_at=? WHERE upload_id=?",
+                       (done, len(all_rows), now(), upload_id))
+            db.commit()
         folder = ROOT / "data" / "uploads" / upload_id
-        for group in groups:
+        for group_index, group in enumerate(groups, 1):
             if self.stopping.is_set():
                 break
+            progress(f"生成答案与解析 {group_index}/{len(groups)}")
             drafts = [{"id": r["id"], **json.loads(r["data_json"])} for r in group]
             with database(self.db_path) as db:
                 for draft in drafts:
@@ -321,6 +378,7 @@ class Runner:
                         data["codexSuggestion"] = result
                         data["aiSuggestion"] = result
                         data["codexStatus"] = "已生成，待人工审核"
+                        data["codexNeedsRegeneration"] = False
                         data["aiStatus"] = data["codexStatus"]
                         data["topic"] = result["topic"]
                         data["difficulty"] = result["difficulty"]
@@ -330,8 +388,15 @@ class Runner:
                                 data[key] = result[key]
                         if result["confidence"] == "low":
                             data.setdefault("warnings", []).append("Codex 识别把握度低，需人工核对")
+                        if result["symbolicCheck"] is False:
+                            data.setdefault("warnings", []).append("SymPy 核算式与模型答案不一致，暂勿入库")
+                        elif result["symbolicCheck"] is None:
+                            data.setdefault("warnings", []).append("该题未完成自动符号核算，请人工核对答案")
                         if result["methodUsed"] == "independent" and upload["answer_filename"]:
                             data.setdefault("warnings", []).append("未沿用答案卷方法，请核对原因")
+                        if upload["answer_filename"]:
+                            data["answerMatchStatus"] = ("Codex 已按题号和图像核对" if result["methodUsed"] == "reference"
+                                                         else "答案卷仍需人工核对")
                         data["reviewed"] = False
                         db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?",
                                    (json.dumps(data, ensure_ascii=False), now(), row["id"]))
@@ -349,6 +414,6 @@ class Runner:
                     db.commit()
         with database(self.db_path) as db:
             status = "queued" if self.stopping.is_set() else "completed" if not errors else "partial"
-            db.execute("UPDATE codex_jobs SET status=?,done_count=?,error=?,updated_at=? WHERE upload_id=?",
-                       (status, done, "；".join(errors)[:1000], now(), upload_id))
+            db.execute("UPDATE codex_jobs SET status=?,done_count=?,error=?,stage=?,updated_at=? WHERE upload_id=?",
+                       (status, done, "；".join(errors)[:1000], "已完成" if status == "completed" else "部分完成", now(), upload_id))
             db.commit()

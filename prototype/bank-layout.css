@@ -24,7 +24,11 @@ body:has(.bank-sidebar) {display:flex;min-height:100vh;background:#f8f7f1;color:
 .bank-main button:hover {background:#edf2e9;border-color:#aac1b2;}
 .bank-main button.primary {background:#31584b;}
 .bank-main .item {padding:24px 0;}
-.bank-main .question {font:18px/1.8 "Songti SC",serif;margin:14px 0;}
+.bank-main .question {font:18px/1.8 "Times New Roman","Songti SC","SimSun",serif;margin:14px 0;}
+.bank-main .question .latin-letter {font-family:"Times New Roman",serif;font-style:italic;}
+.bank-main .question .choice-label {font-style:normal;}
+.bank-main .question math mi {font-family:"Times New Roman",serif;font-style:italic;}
+.bank-main .question math mn {font-family:"Times New Roman",serif;font-style:normal;}
 .bank-main .answer {line-height:1.85;}
 .bank-main .answer .analysis-body {display:block;max-width:76ch;margin:5px 0 0 0;overflow-wrap:anywhere;}
 .bank-main .answer .analysis-body p {margin:0 0 .8em;}

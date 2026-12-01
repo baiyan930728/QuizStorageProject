@@ -4,6 +4,20 @@
 .solution-preview>div>div {display:inline-block;vertical-align:top;}
 .solution-preview .analysis-preview {display:block;max-width:76ch;line-height:1.85;overflow-wrap:anywhere;margin-top:6px;}
 .analysis-preview p {margin:0 0 .8em;}
-.solution-preview math {font-family:"Times New Roman",serif;font-size:1em;line-height:1.45;}
+.draft .preview,.draft .solution-preview {font:19px/1.85 "Times New Roman","Songti SC","SimSun",serif;}
+.draft .preview .latin-letter {font-family:"Times New Roman",serif;font-style:italic;}
+.draft .preview .choice-label {font-style:normal;}
+.draft .preview p,.draft .solution-preview p {margin:.35em 0 .75em;}
+.draft .preview math,.draft .solution-preview math {font-family:"Times New Roman",serif;font-size:1em;line-height:1.6;}
+.draft math mfrac {math-style:normal;}
+.draft math mfrac>* {math-depth:0;font-size:1em;}
+.draft math mn,.draft math mo {font-style:normal;}
+.draft math mi {font-style:italic;}
+.draft .preview {overflow-x:auto;}
+.draft .preview table {border-collapse:collapse;max-width:100%;font-size:.85em;margin:.6em 0;}
+.draft .preview th,.draft .preview td {border:1px solid #d8d7cd;padding:.3em .5em;text-align:center;}
 .draft details {border-top:1px solid #e7e3d7;margin-top:14px;padding:12px 0;}
 .draft details summary {font-weight:600;}
+.draft-badges {display:flex;gap:6px;flex-wrap:wrap;margin:7px 0 12px;}
+.draft-badges span {font:13px/1.5 "Microsoft YaHei",sans-serif;color:#8b526b;background:#f8f0f3;border:1px solid #ead8e0;border-radius:5px;padding:2px 7px;}
+.draft .review-note {font:13px/1.7 "Microsoft YaHei",sans-serif;color:#687875;}

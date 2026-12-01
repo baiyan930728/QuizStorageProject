@@ -27,7 +27,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from ingest import MAX_UPLOAD, extract
 from pairing import prepare_drafts
 from ai_assist import available as ai_available, suggest as ai_suggest
-from codex_assist import Runner as CodexRunner, cli_signed_in, initialize as initialize_codex, job_record as codex_job_record
+from codex_assist import Runner as CodexRunner, cli_available, initialize as initialize_codex, job_record as codex_job_record
 
 ROOT = Path(__file__).resolve().parent.parent
 PROTOTYPE = ROOT / "prototype"
@@ -51,6 +51,12 @@ SECONDARY_TAGS = {
 
 def now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def source_from_filename(filename: str) -> str:
+    stem = Path(filename).stem
+    match = re.search(r"-([A-Z]{1,5})-\d+(?:解析|答案)?$", stem, re.IGNORECASE)
+    return match.group(1).upper() if match else stem[:80]
 
 
 def password_hash(password: str, salt: bytes | None = None) -> str:
@@ -325,7 +331,20 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
     return {"inserted": len(prepared), "skipped": len(rows) - len(prepared)}
 
 
-def make_handler(db_path: Path, control_token: str | None = None, codex_runner: CodexRunner | None = None):
+def make_handler(db_path: Path, control_token: str | None = None, codex_runner: CodexRunner | None = None,
+                 codex_enabled: bool = False):
+    runner_lock = threading.Lock()
+
+    def ensure_runner():
+        nonlocal codex_runner
+        if codex_runner is None and codex_enabled:
+            with runner_lock:
+                if codex_runner is None and cli_available():
+                    candidate = CodexRunner(db_path)
+                    candidate.start()
+                    codex_runner = candidate
+        return codex_runner
+
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, directory=str(PROTOTYPE), **kwargs)
@@ -412,14 +431,16 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                 if url.path == "/api/me":
                     return self.respond(200, {"username": actor["username"], "role": actor["role"], "csrfToken": self.session["csrf_token"] if self.session else None})
                 if url.path == "/api/capabilities":
-                    return self.respond(200, {"aiConfigured": ai_available(), "codexAvailable": codex_runner is not None,
+                    return self.respond(200, {"aiConfigured": ai_available(), "codexAvailable": ensure_runner() is not None,
                                               "formats": ["PDF", "DOCX", "PNG", "JPG", "WEBP", "TIFF"]})
                 if url.path == "/api/users":
                     if actor["role"] != "admin":
                         return self.respond(403, {"error": "需要管理员权限"})
                     return self.respond(200, [dict(r) for r in db.execute("SELECT username,role,active FROM users ORDER BY role,username")])
                 if url.path == "/api/uploads":
-                    return self.respond(200, [dict(r) for r in db.execute("SELECT * FROM uploads ORDER BY created_at DESC")])
+                    return self.respond(200, [dict(r) for r in db.execute(
+                        "SELECT u.*,j.status AS codex_status,j.stage AS codex_stage,j.done_count AS codex_done "
+                        "FROM uploads u LEFT JOIN codex_jobs j ON j.upload_id=u.id ORDER BY u.created_at DESC")])
                 if url.path.startswith("/api/uploads/"):
                     parts = url.path.split("/")
                     upload_id = parts[3] if len(parts) > 3 else ""
@@ -523,6 +544,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             db.commit()
                             return self.respond(201, {"username": username, "role": "teacher", "active": 1})
                         if path == "/api/uploads":
+                            if codex_enabled and not ensure_runner():
+                                return self.respond(503, {"error": "服务未找到 Codex 命令，请检查启动环境后重试；原件尚未保存"})
                             body = self.body_json(limit=MAX_UPLOAD * 3)
                             question_file = body.get("questionFile")
                             answer_file = body.get("answerFile")
@@ -578,13 +601,15 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                        (upload_id, filename, ext, "待审核", len(drafts), actor["username"], stamp,
                                         answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode))
                             for ordinal, draft in enumerate(drafts, 1):
-                                draft["source"] = Path(filename).stem[:80]
+                                draft["source"] = source_from_filename(filename)
                                 draft["reviewed"] = False
                                 draft["pageImage"] = f"/api/uploads/{upload_id}/files/{draft['image']}" if draft["image"] and question_input else ""
                                 draft.pop("image", None)
                                 db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,?)", (f"{upload_id}-{ordinal:03}", upload_id, ordinal, 1, "待审核", json.dumps(draft, ensure_ascii=False), stamp))
                             db.commit()
-                            if codex_runner:
+                            if codex_enabled:
+                                ensure_runner().enqueue(db, upload_id)
+                            elif codex_runner:
                                 codex_runner.enqueue(db, upload_id)
                             elif ai_available():
                                 threading.Thread(target=generate_upload_answers, args=(db_path, upload_id), daemon=True).start()
@@ -594,7 +619,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             upload_id = path[len("/api/uploads/"):-len("/codex")]
                             if not re.fullmatch(r"[0-9a-f]{32}", upload_id) or not db.execute("SELECT 1 FROM uploads WHERE id=?", (upload_id,)).fetchone():
                                 return self.respond(404, {"error": "上传记录不存在"})
-                            if not codex_runner:
+                            if not ensure_runner():
                                 return self.respond(503, {"error": "本机 Codex 尚未登录或未启用"})
                             return self.respond(202, codex_runner.enqueue(db, upload_id))
                         if path.startswith("/api/drafts/") and path.endswith("/crop"):
@@ -874,10 +899,11 @@ def main():
             return
         if not db.execute("SELECT 1 FROM users WHERE role='admin'").fetchone():
             raise SystemExit("先运行 init-admin 创建管理员")
-    codex_runner = CodexRunner(args.db) if args.codex_assist and cli_signed_in() else None
+    codex_runner = CodexRunner(args.db) if args.codex_assist and cli_available() else None
     if codex_runner:
         codex_runner.start()
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db, args.control_token, codex_runner))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db, args.control_token, codex_runner,
+                                                               codex_enabled=args.codex_assist))
     print(f"QuizStorage: http://{args.host}:{args.port}/")
     try:
         server.serve_forever()

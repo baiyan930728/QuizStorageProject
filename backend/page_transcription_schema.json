@@ -1,0 +1,23 @@
+{
+  "type": "object",
+  "properties": {
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "number": {"type": "integer"},
+          "stemHtml": {"type": "string"},
+          "box": {"type": "array", "items": {"type": "number"}},
+          "figureBox": {"type": "array", "items": {"type": "number"}},
+          "notes": {"type": "string"},
+          "confidence": {"type": "string"}
+        },
+        "required": ["number", "stemHtml", "box", "figureBox", "notes", "confidence"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["questions"],
+  "additionalProperties": false
+}
