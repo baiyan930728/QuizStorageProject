@@ -2,7 +2,7 @@
 .solution-preview {background:#f8f7f2;border:1px solid #e3dfd2;border-radius:8px;padding:14px 18px;margin:12px 0;display:grid;gap:12px;}
 .solution-preview b {display:inline-block;min-width:46px;color:#31584b;}
 .solution-preview>div>div {display:inline-block;vertical-align:top;}
-.solution-preview .analysis-preview {display:block;max-width:76ch;line-height:1.85;overflow-wrap:anywhere;margin-top:6px;}
+.solution-preview .analysis-preview {display:block;max-width:none;line-height:1.85;overflow-wrap:anywhere;margin-top:6px;}
 .analysis-preview p {margin:0 0 .8em;}
 .draft .preview,.draft .solution-preview {font:19px/1.85 "Times New Roman","Songti SC","SimSun",serif;}
 .draft .preview .latin-letter {font-family:"Times New Roman",serif;font-style:italic;}

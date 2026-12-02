@@ -20,7 +20,8 @@ TOPICS = {
     "几何": ("三角形", "长方形", "正方形", "梯形", "圆", "面积", "周长", "阴影", "角度"),
     "行程": ("相遇", "追及", "速度", "路程", "行驶", "千米/时", "流水", "船速"),
     "数论": ("整除", "余数", "质数", "约数", "倍数", "最大公因数", "最小公倍数"),
-    "计数": ("多少种", "方案", "排列", "组合", "可能", "涂色", "枚举"),
+    "计数": ("多少种", "方案数", "排列组合", "排列", "枚举", "计数"),
+    "组合": ("逻辑推理", "一笔画", "统筹", "最不利", "必胜", "不变量", "染色", "操作策略"),
     "应用题": ("浓度", "工程", "利润", "平均", "甲乙", "分配", "价格", "人数"),
     "材料题": ("阅读材料", "根据表格", "统计图", "下表"),
     "计算": ("计算", "化简", "求值", "算式", "分数"),
@@ -189,7 +190,7 @@ def split_questions(pages: list[tuple[str, str, list[str]]]) -> list[dict]:
         if re.search(r"[□�\uf000-\uf8ff]", raw):
             warnings.append("含可能丢失的公式或字形")
         scores = {name: sum(raw.count(word) for word in words) for name, words in TOPICS.items()}
-        topic = max(scores, key=scores.get) if max(scores.values(), default=0) else "杂题"
+        topic = max(scores, key=scores.get) if max(scores.values(), default=0) else "组合"
         difficulty = "中档" if len(raw) < 200 else "较难"
         output.append({"number": draft["number"], "rawText": raw,
                        "stemHtml": "<p>" + "<br>".join(html.escape(x) for x in draft["lines"]) + "</p>",

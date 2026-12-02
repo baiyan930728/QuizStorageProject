@@ -280,7 +280,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
                              "rawText": re.sub(r"<[^>]+>", "", html.unescape(item["stemHtml"])),
                              "stemHtml": item["stemHtml"], "figureHtml": figure_html,
                              "answerHtml": "", "analysisHtml": "", "source": upload["source_label"] or source_from_filename(upload["filename"]),
-                             "topic": "杂题", "difficulty": "中档", "secondaryTags": [],
+                             "topic": "组合", "difficulty": "中档", "secondaryTags": [],
                              "pageImage": f"/api/uploads/{upload_id}/files/{image.name}",
                              "questionCropImage": f"/api/uploads/{upload_id}/files/{crop_name}",
                              "figureCropImage": figure_url,

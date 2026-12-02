@@ -74,10 +74,11 @@ class ServerTest(unittest.TestCase):
         binary = io.BytesIO()
         document.save(binary)
         file = {"filename": "test.docx", "contentBase64": base64.b64encode(binary.getvalue()).decode()}
-        status, uploaded = self.call("/api/uploads", "POST", {"questionFile": file, "sourceLabel": "YY", "batchName": "秋季测试批次"})
+        status, uploaded = self.call("/api/uploads", "POST", {"questionFile": file, "sourceLabel": "YY", "batchName": "秋季测试批次", "autoAnswerPdf": True})
         self.assertEqual(status, 201)
         upload_id = uploaded["id"]
         self.assertEqual(self.call("/api/uploads")[1][0]["source_label"], "YY")
+        self.assertEqual(self.call("/api/uploads")[1][0]["auto_answer_pdf"], 1)
         self.assertEqual(self.call("/api/uploads")[1][0]["batch_name"], "秋季测试批次")
         self.assertEqual(self.call(f"/api/uploads/{upload_id}", "PATCH", {"batchName": "无效"}, user="teacher")[0], 403)
         self.assertEqual(self.call(f"/api/uploads/{upload_id}", "PATCH", {"batchName": " "})[0], 400)
@@ -207,7 +208,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((status, me["role"]), (200, "admin"))
         csrf = me["csrfToken"]
         status, tags, _ = request("/api/tags", cookie=cookie)
-        self.assertEqual([x["name"] for x in tags], ["计算", "几何", "行程", "数论", "计数", "杂题", "应用题", "材料题"])
+        self.assertEqual([x["name"] for x in tags], ["计算", "几何", "行程", "数论", "计数", "组合", "应用题", "材料题"])
         travel = next(x for x in tags if x["name"] == "行程")
         self.assertIn("多次相遇", [x["name"] for x in travel["children"]])
         self.assertEqual(request("/api/tags", "POST", {"parentId": travel["id"], "name": "新标签"}, cookie=cookie)[0], 403)

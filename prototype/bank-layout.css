@@ -30,7 +30,7 @@ body:has(.bank-sidebar) {display:flex;min-height:100vh;background:#f8f7f1;color:
 .bank-main .question math mi {font-family:"Times New Roman",serif;font-style:italic;}
 .bank-main .question math mn {font-family:"Times New Roman",serif;font-style:normal;}
 .bank-main .answer {line-height:1.85;}
-.bank-main .answer .analysis-body {display:block;max-width:76ch;margin:5px 0 0 0;overflow-wrap:anywhere;}
+.bank-main .answer .analysis-body {display:block;max-width:none;margin:5px 0 0 0;overflow-wrap:anywhere;}
 .bank-main .answer .analysis-body p {margin:0 0 .8em;}
 .bank-main .answer .analysis-body math {line-height:1.5;}
 .bank-main .tag {background:#e8eee5;color:#254a43;}

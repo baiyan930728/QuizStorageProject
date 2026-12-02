@@ -36,17 +36,8 @@ FIELDS = ("id", "batchId", "number", "source", "topic", "difficulty", "stemHtml"
 EDITABLE = {"source", "topic", "difficulty", "stemHtml", "figureHtml", "answerHtml", "analysisHtml", "handwrittenMethod", "verification", "status"}
 MAX_BODY = 5 * 1024 * 1024
 SESSION_SECONDS = 7 * 24 * 3600
-PRIMARY_TAGS = ('计算', '几何', '行程', '数论', '计数', '杂题', '应用题', '材料题')
-SECONDARY_TAGS = {
-    '计算': ('巧算与速算', '分数计算', '小数与百分数', '混合运算', '分数裂项', '数列规律'),
-    '几何': ('三角形面积', '面积比', '割补法', '圆与扇形', '图形分割', '立体几何'),
-    '行程': ('相遇问题', '追及问题', '多次相遇', '比例行程', '环形跑道', '流水行船'),
-    '数论': ('整除', '余数', '质数与合数', '约数与倍数', '数字性质', '位值原理'),
-    '计数': ('枚举法', '排列组合', '容斥原理', '抽屉原理', '概率', '图形计数'),
-    '杂题': ('逻辑推理', '操作与策略', '最优化', '规律探索'),
-    '应用题': ('和差倍问题', '盈亏问题', '工程问题', '浓度问题', '平均数', '分段计费', '配套问题'),
-    '材料题': ('图表阅读', '信息提取', '综合材料'),
-}
+from taxonomy import PRIMARY_TAGS, SECONDARY_TAGS
+from taxonomy_migration import migrate_combination
 
 
 def now() -> str:
@@ -160,11 +151,14 @@ def initialize(db: sqlite3.Connection) -> None:
                                ("mode", "TEXT NOT NULL DEFAULT 'question_only'"),
                                ("source_label", "TEXT NOT NULL DEFAULT ''"),
                                ("batch_name", "TEXT NOT NULL DEFAULT ''"),
-                               ("is_exam", "INTEGER NOT NULL DEFAULT 1")):
+                               ("is_exam", "INTEGER NOT NULL DEFAULT 1"),
+                               ("auto_answer_pdf", "INTEGER NOT NULL DEFAULT 0"),
+                               ("pdf_status", "TEXT NOT NULL DEFAULT ''")):
         if column not in upload_columns:
             db.execute(f"ALTER TABLE uploads ADD COLUMN {column} {definition}")
     if not any(row[1] == "is_exam" for row in db.execute("PRAGMA table_info(batches)")):
         db.execute("ALTER TABLE batches ADD COLUMN is_exam INTEGER NOT NULL DEFAULT 1")
+    migrate_combination(db)
     stamp = now()
     for label in ("YW", "BB", "GT"):
         db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (label, stamp))
@@ -215,11 +209,11 @@ def assign_tags(db: sqlite3.Connection, question_id: str, primary_id: int, secon
 def import_topic_tags(db: sqlite3.Connection, question_id: str, topic: str) -> None:
     parts = [part.strip() for part in topic.split('·', 1)]
     aliases = {'计算模块': '计算', '数与计算': '计算', '几何模块': '几何', '应用题模块': '应用题', '工程': '应用题',
-               '计数模块': '计数', '数论模块': '数论', '平均数': '应用题'}
+               '计数模块': '计数', '数论模块': '数论', '平均数': '应用题', '杂题': '组合'}
     primary_name = aliases.get(parts[0], parts[0])
     if primary_name not in PRIMARY_TAGS:
-        primary_name = '杂题'
-    secondary_name = ('工程问题' if parts[0] == '工程' else parts[1]) if len(parts) > 1 else ('' if parts[0] in PRIMARY_TAGS else parts[0])
+        primary_name = '组合'
+    secondary_name = ('工程问题' if parts[0] == '工程' else parts[1]) if len(parts) > 1 else ('' if parts[0] in PRIMARY_TAGS or parts[0] == '杂题' else parts[0])
     primary_id = db.execute("SELECT id FROM tags WHERE parent_id IS NULL AND name=?", (primary_name,)).fetchone()[0]
     if not secondary_name:
         assign_tags(db, question_id, primary_id, [])
@@ -696,6 +690,9 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (source_label, now()))
                             if not isinstance(source_label, str) or not db.execute("SELECT 1 FROM source_labels WHERE name=?", (source_label,)).fetchone():
                                 raise ValueError("请选择已保存的题目来源标签")
+                            auto_pdf = body.get("autoAnswerPdf", False)
+                            if not isinstance(auto_pdf, bool):
+                                raise ValueError("自动生成 PDF 选项无效")
                             upload_id = secrets.token_hex(16)
                             folder = ROOT / "data" / "uploads" / upload_id
                             folder.mkdir(parents=True)
@@ -719,10 +716,10 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 shutil.rmtree(folder)
                                 raise
                             stamp = now()
-                            db.execute("""INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,answer_filename,answer_ext,mode,source_label,batch_name,is_exam)
-                                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            db.execute("""INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,answer_filename,answer_ext,mode,source_label,batch_name,is_exam,auto_answer_pdf)
+                                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                        (upload_id, filename, ext, "待审核", len(drafts), actor["username"], stamp,
-                                        answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode, source_label, batch_name, int(is_exam)))
+                                        answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode, source_label, batch_name, int(is_exam), int(auto_pdf)))
                             db.execute("INSERT INTO batches(id,title,source,created_at,is_exam) VALUES (?,?,?,?,?)", (upload_id, batch_name, source_label, stamp, int(is_exam)))
                             for ordinal, draft in enumerate(drafts, 1):
                                 draft["source"] = source_label

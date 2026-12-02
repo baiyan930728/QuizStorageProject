@@ -5,6 +5,8 @@ in the draft queue and never bypasses administrator review.
 """
 from __future__ import annotations
 
+from taxonomy import CLASSIFICATION_RULE
+
 import base64
 import ast
 import json
@@ -60,7 +62,8 @@ def suggest(draft: dict, image: Path | None = None, tag_names: list[str] | None 
         "只返回 JSON 对象，字段为 topic,secondaryTags,difficulty,stemHtml,answerHtml,analysisHtml,handwrittenMethod,methodUsed,methodDecision,notes,checkExpression,checkResult。"
         "secondaryTags 仅从已有标签中选；若答案是纯数字，可给出一个只含数字与+-*/()的核算式及其纯数字结果。"
         "若题干或图形不足以求解，答案与解析返回空字符串，并在 notes 说明需要人工复核。"
-        "topic 只能是计算、几何、行程、数论、计数、杂题、应用题、材料题。"
+        + CLASSIFICATION_RULE +
+        "topic 只能是计算、几何、行程、数论、计数、组合、应用题、材料题。"
         + ("答案卷存在时，默认沿用答案卷的解题思路，目标是在至少95%的可辨认且正确的题目中保留该思路。"
            "你的主要工作是识别手写/印刷答案、补充省略的推导、规范数学表达和独立核算。"
            "只有思路无法辨认、与题设冲突或数学上错误时才改用独立解法；methodUsed 填 reference 或 independent，methodDecision 必须说明是否沿用及改用原因。"
@@ -96,7 +99,7 @@ def suggest(draft: dict, image: Path | None = None, tag_names: list[str] | None 
         suggestion = json.loads(text)
     except json.JSONDecodeError as error:
         raise ValueError("AI 返回格式无效，请人工编辑") from error
-    if not isinstance(suggestion, dict) or suggestion.get("topic") not in ("计算", "几何", "行程", "数论", "计数", "杂题", "应用题", "材料题"):
+    if not isinstance(suggestion, dict) or suggestion.get("topic") not in ("计算", "几何", "行程", "数论", "计数", "组合", "应用题", "材料题"):
         raise ValueError("AI 分类无效，请人工编辑")
     result = {key: suggestion.get(key, "") if isinstance(suggestion.get(key, ""), str) else "" for key in ("topic", "difficulty", "stemHtml", "answerHtml", "analysisHtml", "handwrittenMethod", "methodDecision", "notes")}
     result["methodUsed"] = suggestion.get("methodUsed") if suggestion.get("methodUsed") in ("reference", "independent") else "unclear"
