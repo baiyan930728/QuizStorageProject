@@ -6,14 +6,98 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 from urllib.error import HTTPError
-from urllib.parse import unquote
+from urllib.parse import unquote, urlencode
 from urllib.request import Request, urlopen
 
 from server import database, initialize, make_handler, password_hash
 
 
 class ServerTest(unittest.TestCase):
+    def test_regular_pdf_uploads_share_source_without_exam_batches(self):
+        import pymupdf
+
+        document = pymupdf.open()
+        page = document.new_page()
+        page.insert_text((60, 80), "1. Calculate 3 + 4", fontsize=14)
+        pdf = base64.b64encode(document.tobytes()).decode()
+        document.close()
+        uploads = []
+        for name in ("资料甲.pdf", "资料乙.pdf"):
+            status, item = self.call("/api/uploads", "POST", {"questionFile": {"filename": name, "contentBase64": pdf},
+                                                               "sourceLabel": "YW", "createExamBatch": False})
+            self.assertEqual(status, 201)
+            uploads.append(item["id"])
+        self.assertNotEqual(*uploads)
+        with database(self.db_path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM batches WHERE id IN (?,?) AND is_exam=0", uploads).fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM uploads WHERE id IN (?,?) AND source_label='YW'", uploads).fetchone()[0], 2)
+        listed = self.call("/api/batches")[1]
+        self.assertFalse(any(row["id"] in uploads for row in listed))
+        self.assertEqual(self.call("/api/uploads", "POST", {"questionFile": {"filename": "照片.png", "contentBase64": pdf},
+                                                          "sourceLabel": "YW", "createExamBatch": False})[0], 400)
+
+    def test_review_all_is_atomic_and_admin_only(self):
+        from docx import Document
+
+        document = Document()
+        document.add_paragraph("1、甲有12个苹果，乙有5个，甲比乙多几个？")
+        document.add_paragraph("2、计算3加4等于多少？")
+        binary = io.BytesIO()
+        document.save(binary)
+        file = {"filename": "两题.docx", "contentBase64": base64.b64encode(binary.getvalue()).decode()}
+        upload_id = self.call("/api/uploads", "POST", {"questionFile": file})[1]["id"]
+        path = f"/api/uploads/{upload_id}/review-all"
+        self.assertEqual(self.call(path, "POST", user="teacher")[0], 403)
+        self.assertEqual(self.call(path, "POST")[0], 400)
+        drafts = self.call(f"/api/uploads/{upload_id}/drafts")[1]
+        self.assertTrue(all(not draft["reviewed"] for draft in drafts))
+        for draft in drafts:
+            self.assertEqual(self.call(f"/api/drafts/{draft['id']}", "PATCH", {
+                "expectedVersion": draft["version"], "answerHtml": "<math><mn>7</mn></math>",
+                "analysisHtml": "<p>计算后得到7。</p>"})[0], 200)
+        status, result = self.call(path, "POST")
+        self.assertEqual((status, result["reviewed"]), (200, 2))
+        self.assertTrue(all(draft["reviewed"] for draft in self.call(f"/api/uploads/{upload_id}/drafts")[1]))
+        self.assertEqual(self.call(path, "POST")[1]["reviewed"], 0)
+        self.assertEqual(self.call(f"/api/uploads/{upload_id}/publish", "POST")[1]["inserted"], 2)
+
+    def test_source_label_persists_and_answer_pdf_requires_review(self):
+        from docx import Document
+
+        self.assertTrue({"YW", "BB", "GT"} <= set(self.call("/api/source-labels")[1]))
+        self.assertEqual(self.call("/api/source-labels", "POST", {"name": "YY"}, user="teacher")[0], 403)
+        self.assertEqual(self.call("/api/source-labels", "POST", {"name": "YY"})[1]["name"], "YY")
+        document = Document()
+        document.add_paragraph("1、甲有12个苹果，乙有5个，甲比乙多几个？")
+        binary = io.BytesIO()
+        document.save(binary)
+        file = {"filename": "test.docx", "contentBase64": base64.b64encode(binary.getvalue()).decode()}
+        status, uploaded = self.call("/api/uploads", "POST", {"questionFile": file, "sourceLabel": "YY", "batchName": "秋季测试批次"})
+        self.assertEqual(status, 201)
+        upload_id = uploaded["id"]
+        self.assertEqual(self.call("/api/uploads")[1][0]["source_label"], "YY")
+        self.assertEqual(self.call("/api/uploads")[1][0]["batch_name"], "秋季测试批次")
+        self.assertEqual(self.call(f"/api/uploads/{upload_id}", "PATCH", {"batchName": "无效"}, user="teacher")[0], 403)
+        self.assertEqual(self.call(f"/api/uploads/{upload_id}", "PATCH", {"batchName": " "})[0], 400)
+        self.assertEqual(self.call(f"/api/uploads/{upload_id}", "PATCH", {"batchName": "修改后的批次"})[1]["batch_name"], "修改后的批次")
+        with database(self.db_path) as db:
+            self.assertEqual(db.execute("SELECT title FROM batches WHERE id=?", (upload_id,)).fetchone()[0], "修改后的批次")
+        draft = self.call(f"/api/uploads/{upload_id}/drafts")[1][0]
+        self.assertEqual(draft["source"], "YY")
+        self.assertEqual(self.call(f"/api/uploads/{upload_id}/answer-pdf", "POST")[0], 400)
+        with patch("answer_pdf.generate", return_value=Path("answer-and-analysis.pdf")) as generate:
+            self.call(f"/api/drafts/{draft['id']}", "PATCH", {"expectedVersion": draft["version"],
+                      "reviewed": True, "answerHtml": "<math><mn>7</mn></math>", "analysisHtml": "<p>12减5得7。</p>"})
+            status, result = self.call(f"/api/uploads/{upload_id}/answer-pdf", "POST")
+            self.assertEqual((status, result["questionCount"]), (200, 1))
+            self.assertEqual(generate.call_args.args[0], "修改后的批次")
+            self.assertEqual(generate.call_args.args[1], "YY")
+        with database(self.db_path) as db:
+            initialize(db)
+            self.assertTrue(db.execute("SELECT 1 FROM source_labels WHERE name='YY'").fetchone())
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "bank.sqlite3"
@@ -65,6 +149,19 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/questions/YW-2-1", "PATCH", {"expectedVersion": 1, "answerHtml": "旧写入"})[0], 409)
         history = self.call("/api/questions/YW-2-1/history")[1]
         self.assertEqual([(h["version"], h["action"]) for h in history], [(1, "import"), (2, "edit")])
+
+    def test_question_filters_use_assigned_tags(self):
+        self.call("/api/batches/import", "POST", {"questions": [self.sample(1), self.sample(2)]})
+        tags = self.call("/api/tags")[1]
+        primary = next(tag for tag in tags if tag["name"] == "应用题")
+        secondary = next(tag for tag in primary["children"] if tag["name"] == "工程问题")
+        first = self.call("/api/questions")[1][0]
+        self.call(f"/api/questions/{first['id']}/tags", "POST", {
+            "expectedVersion": first["version"], "primaryId": primary["id"], "secondaryIds": [secondary["id"]]})
+        url = "/api/questions?" + urlencode({"source": "YW", "difficulty": "中档", "primary": "应用题", "tag_id": secondary["id"]})
+        self.assertEqual([row["id"] for row in self.call(url)[1]], [first["id"]])
+        self.assertEqual(self.call("/api/questions?" + urlencode({"difficulty": "难"}))[1], [])
+        self.assertEqual(self.call("/api/questions?tag_id=abc")[0], 400)
 
     def test_invalid_batch_is_atomic(self):
         bad = self.sample(2)

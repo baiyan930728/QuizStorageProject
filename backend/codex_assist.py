@@ -21,6 +21,7 @@ SCHEMA = Path(__file__).with_name("codex_output_schema.json")
 SKILL = Path.home() / ".codex" / "skills" / "olympiad-math" / "SKILL.md"
 PRIMARY = {"计算", "几何", "行程", "数论", "计数", "杂题", "应用题", "材料题"}
 DIFFICULTY = {"易", "较易", "中档", "较难", "难", "很难"}
+DEFAULT_QUESTION_TIMEOUT_SECONDS = 180
 ALLOWED = {"p", "br", "div", "span", "strong", "em", "b", "i", "ul", "ol", "li",
            "table", "thead", "tbody", "tr", "th", "td", "caption",
            "math", "mrow", "mn", "mi", "mo", "mfrac", "msqrt", "mroot", "msup",
@@ -66,6 +67,14 @@ def safe_markup(value: str) -> str:
 
 def cli_available() -> bool:
     return shutil.which("codex") is not None
+
+
+def question_timeout_seconds() -> int:
+    try:
+        value = int(os.environ.get("QUIZ_CODEX_QUESTION_TIMEOUT_SECONDS", DEFAULT_QUESTION_TIMEOUT_SECONDS))
+    except ValueError:
+        value = DEFAULT_QUESTION_TIMEOUT_SECONDS
+    return max(30, min(value, 900))
 
 
 def cli_signed_in() -> bool:
@@ -257,11 +266,11 @@ def run_group(drafts: list[dict], folder: Path, has_answer: bool,
     if process_callback:
         process_callback(process)
     try:
-        log, _ = process.communicate(prompt_for(drafts, has_answer), timeout=900)
+        log, _ = process.communicate(prompt_for(drafts, has_answer), timeout=question_timeout_seconds())
     except subprocess.TimeoutExpired:
         process.kill()
         process.communicate()
-        raise RuntimeError("Codex 处理超时（15 分钟）")
+        raise RuntimeError(f"单题解析超过 {question_timeout_seconds()} 秒，待人工完成")
     finally:
         if process_callback:
             process_callback(None)
@@ -343,7 +352,7 @@ class Runner:
         groups = []
         for row in rows:
             data = json.loads(row["data_json"])
-            if not groups or len(groups[-1]) >= 3 or json.loads(groups[-1][0]["data_json"]).get("page") != data.get("page"):
+            if not groups or len(groups[-1]) >= 1:
                 groups.append([])
             groups[-1].append(row)
         done, errors = len(all_rows) - len(rows), []
@@ -355,7 +364,7 @@ class Runner:
         for group_index, group in enumerate(groups, 1):
             if self.stopping.is_set():
                 break
-            progress(f"生成答案与解析 {group_index}/{len(groups)}")
+            progress(f"生成答案与解析 {group_index}/{len(groups)}（单题限时 {question_timeout_seconds()} 秒）")
             drafts = [{"id": r["id"], **json.loads(r["data_json"])} for r in group]
             with database(self.db_path) as db:
                 for draft in drafts:
@@ -409,7 +418,8 @@ class Runner:
                     for row in group:
                         current = db.execute("SELECT data_json FROM drafts WHERE id=?", (row["id"],)).fetchone()
                         if current:
-                            data = json.loads(current[0]); data["codexStatus"] = "处理失败，可重试：" + str(error)[:150]
+                            data = json.loads(current[0]); data["codexStatus"] = "解析待人工完成：" + str(error)[:150]
+                            data.setdefault("warnings", []).append("本题自动解析未完成，不影响后续题目；请人工补全答案和解析")
                             db.execute("UPDATE drafts SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
                     db.commit()
         with database(self.db_path) as db:

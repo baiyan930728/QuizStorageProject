@@ -11,6 +11,62 @@ from server import database, initialize
 
 
 class PageTranscriptionTest(unittest.TestCase):
+    def test_unnumbered_first_page_uses_existing_transcription_for_review(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            db_path = root / "data" / "quiz.sqlite3"
+            upload_id = "c" * 32
+            folder = root / "data" / "uploads" / upload_id
+            work = folder / "codex-work"
+            work.mkdir(parents=True)
+            Image.new("RGB", (500, 500), "white").save(folder / "page-001.png")
+            (work / "page-transcription-001.json").write_text(json.dumps({
+                "questions": [], "continuationHtml": "<p>没有印刷题号的完整题目</p>",
+                "continuationBox": [.1, .1, .9, .4]}, ensure_ascii=False), encoding="utf-8")
+            with database(db_path) as db:
+                initialize(db)
+                db.execute("INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at) VALUES (?,?,?,?,?,?,?)",
+                           (upload_id, "单题.pdf", ".pdf", "待审核", 1, "admin", "now"))
+                db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,?)", (upload_id + "-001", upload_id, 1, 1,
+                           "待审核", json.dumps({"number": 1, "page": 1, "rawText": "完整题目", "reviewed": False}), "now"))
+                db.commit()
+            with patch("server.ROOT", root):
+                self.assertEqual(rebuild_upload(db_path, upload_id), 1)
+            with database(db_path) as db:
+                data = json.loads(db.execute("SELECT data_json FROM drafts WHERE upload_id=?", (upload_id,)).fetchone()[0])
+            self.assertEqual(data["number"], 1)
+            self.assertIn("没有印刷题号", data["stemHtml"])
+            self.assertTrue(any("首页无印刷题号" in warning for warning in data["warnings"]))
+
+    def test_cross_page_continuation_joins_previous_question(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            db_path = root / "data" / "quiz.sqlite3"
+            upload_id = "b" * 32
+            folder = root / "data" / "uploads" / upload_id
+            folder.mkdir(parents=True)
+            for page in (1, 2):
+                Image.new("RGB", (500, 500), "white").save(folder / f"page-{page:03}.png")
+            with database(db_path) as db:
+                initialize(db)
+                db.execute("INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at) VALUES (?,?,?,?,?,?,?)",
+                           (upload_id, "跨页.pdf", ".pdf", "待审核", 1, "admin", "now"))
+                db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,?)", (upload_id + "-001", upload_id, 1, 1,
+                           "待审核", json.dumps({"number": 1, "page": 1, "rawText": "第一部分", "reviewed": False}), "now"))
+                db.commit()
+            first = [{"number": 1, "stemHtml": "<p>第一部分</p>", "box": [.1, .1, .9, .9],
+                      "figureBox": [], "notes": "", "confidence": "high"}]
+            second = [{"number": 0, "stemHtml": "<p>第二页续题</p>", "box": [.1, .1, .9, .4],
+                       "figureBox": [], "notes": "承接上一页", "confidence": "medium"}]
+            with patch("server.ROOT", root), patch("page_transcription.transcribe", side_effect=[first, second]):
+                self.assertEqual(rebuild_upload(db_path, upload_id), 1)
+            with database(db_path) as db:
+                data = json.loads(db.execute("SELECT data_json FROM drafts WHERE upload_id=?", (upload_id,)).fetchone()[0])
+            self.assertIn("第二页续题", data["stemHtml"])
+            self.assertIn("continuationPageImage", data)
+            with Image.open(folder / "question-001.png") as combined:
+                self.assertGreater(combined.height, 400)
+
     def test_cleans_clipped_header_but_keeps_figure_label(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "figure.png"

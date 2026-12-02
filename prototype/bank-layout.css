@@ -34,4 +34,29 @@ body:has(.bank-sidebar) {display:flex;min-height:100vh;background:#f8f7f1;color:
 .bank-main .answer .analysis-body p {margin:0 0 .8em;}
 .bank-main .answer .analysis-body math {line-height:1.5;}
 .bank-main .tag {background:#e8eee5;color:#254a43;}
+.bank-main .filter-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #e7e5da;padding-bottom:12px;margin-bottom:12px}
+.bank-main .filter-heading h2{margin:0}
+.bank-main .filter-row{display:flex;align-items:center;gap:10px;padding:9px 0;flex-wrap:wrap}
+.bank-main .filter-row>strong{font-size:14px;font-weight:500;min-width:70px;color:#526a67}
+.bank-main .filter-chip,.bank-main .tag-button{border:0;background:transparent;border-radius:5px;padding:5px 10px;font-size:14px;color:#6e5064}
+.bank-main .filter-chip.active,.bank-main .tag-button.active{background:#e4ede2;color:#17483c;font-weight:700}
+.bank-main .filter-chip:hover,.bank-main .tag-button:hover{background:#eff2e9}
+.bank-main .tag-button{background:#e8eee5;color:#254a43;margin:2px}
+.bank-main #filterReset{font-size:13px;border:0;background:transparent;color:#57716b}
+.bank-main .result-count{font-weight:700;color:#204b41}
+.bank-content-layout{display:grid;grid-template-columns:248px minmax(0,1fr);gap:20px;align-items:start}
+.bank-content-layout>.card,.bank-results>.card{margin-top:0}
+.bank-results{min-width:0}
+.bank-main .bank-type-directory{position:sticky;top:18px;padding:20px 14px}
+.bank-main .bank-type-directory h2{font-size:22px;margin:0 0 10px}
+.bank-type-directory .tag-group{display:block;padding:5px 0;border-top:0}
+.bank-main .bank-type-directory .type-button{display:block;width:100%;text-align:left;border:0;border-radius:7px;background:transparent;color:#254a43;padding:9px 12px;font-size:15px}
+.bank-main .bank-type-directory .type-button.active,.bank-main .bank-type-directory .type-button:hover{background:#e4ede2}
+.bank-type-directory .type-children{display:none;padding:2px 0 8px 13px}
+.bank-type-directory .tag-group:has(.type-button.active) .type-children{display:block}
+.bank-main .bank-type-directory .tag-button{font-size:12px;margin:2px;padding:3px 7px}
+.bank-type-directory .toolbar{display:grid;grid-template-columns:1fr;gap:8px}
+.bank-type-directory .toolbar input,.bank-type-directory .toolbar select{min-width:0;width:100%}
+@media(max-width:1050px){.bank-content-layout{grid-template-columns:210px minmax(0,1fr);gap:12px}}
+@media(max-width:700px){.bank-content-layout{display:block}.bank-main .bank-type-directory{position:static}.bank-type-directory .tag-group{display:inline-block;vertical-align:top;margin-right:6px}}
 @media(max-width:850px){.bank-sidebar{width:64px;flex-basis:64px;padding:12px 5px}.bank-brand{padding:8px}.bank-brand span:last-child,.side-label{display:none}.side-link{font-size:0;padding:12px 7px}.side-link::first-letter{font-size:18px}.bank-main{width:calc(100% - 64px);padding:0 14px 30px!important}}

@@ -1,0 +1,91 @@
+"""Render reviewed question, answer and analysis HTML as a downloadable PDF."""
+from __future__ import annotations
+
+import base64
+import html
+import mimetypes
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+import pymupdf
+
+from codex_assist import safe_markup
+
+
+def browser_executable() -> str:
+    candidates = [shutil.which(name) for name in ("msedge", "chrome", "chromium")]
+    candidates += [str(path) for path in (
+        Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
+        Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+    ) if path.is_file()]
+    if not any(candidates):
+        raise RuntimeError("未找到 Edge 或 Chrome，无法将 MathML 排版为 PDF")
+    return next(path for path in candidates if path)
+
+
+def _figure(draft: dict, folder: Path) -> str:
+    markup = draft.get("figureHtml", "")
+    match = re.search(r'/files/([^"\'<>/]+\.(?:png|jpe?g|webp))', markup, re.I)
+    if not match:
+        return ""
+    name = match.group(1)
+    path = folder / name
+    if not path.is_file() or path.stat().st_size > 15 * 1024 * 1024:
+        return ""
+    media = mimetypes.guess_type(name)[0] or "image/png"
+    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+    return f'<img class="figure" src="data:{media};base64,{encoded}" alt="题图">'
+
+
+def build_html(title: str, source: str, drafts: list[dict], folder: Path) -> str:
+    articles = []
+    for draft in sorted(drafts, key=lambda item: item["number"]):
+        if not all(isinstance(draft.get(key), str) and draft[key].strip()
+                   for key in ("stemHtml", "answerHtml", "analysisHtml")):
+            raise ValueError(f"第 {draft['number']} 题缺少题干、答案或解析，请先补全")
+        number = int(draft["number"])
+        articles.append(
+            f'<article><h2>第 {number} 题</h2><div class="stem">{safe_markup(draft["stemHtml"])}'
+            f'{_figure(draft, folder)}</div><div class="answer"><b>答案：</b>{safe_markup(draft["answerHtml"])}</div>'
+            f'<div class="analysis"><b>解析：</b>{safe_markup(draft["analysisHtml"])}</div></article>'
+        )
+    if not articles:
+        raise ValueError("本批没有可导出的题目")
+    return ("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><style>"
+            "@page{size:A4;margin:18mm 17mm}body{font-family:'SimSun','Microsoft YaHei',serif;"
+            "font-size:12pt;line-height:1.65;color:#192f35}h1{text-align:center;font-size:19pt;margin:0 0 5mm}"
+            ".subtitle{text-align:center;color:#677; margin-bottom:10mm}article{break-inside:avoid-page;"
+            "border-top:1px solid #ccd6d0;padding:6mm 0}h2{font-size:13pt;margin:0 0 3mm}"
+            "p{margin:2mm 0}.stem{margin-bottom:3mm}.answer,.analysis{margin-top:3mm}"
+            ".analysis p{margin:2mm 0}.figure{display:block;max-width:85%;max-height:85mm;object-fit:contain;"
+            "margin:4mm 0}math{font-family:'Cambria Math','Times New Roman',serif;font-size:1em}"
+            "</style></head><body><h1>" + html.escape(title) + "答案与解析</h1><div class='subtitle'>"
+            "来源：" + html.escape(source) + " · 共 " + str(len(articles)) + " 题</div>"
+            + "".join(articles) + "</body></html>")
+
+
+def generate(title: str, source: str, drafts: list[dict], folder: Path) -> Path:
+    browser = browser_executable()
+    html_text = build_html(title, source, drafts, folder)
+    output = folder / "answer-and-analysis.pdf"
+    with tempfile.TemporaryDirectory(dir=folder, ignore_cleanup_errors=True) as temp:
+        work = Path(temp)
+        source_html = work / "answer.html"
+        target_pdf = work / "answer.pdf"
+        source_html.write_text(html_text, encoding="utf-8")
+        command = [browser, "--headless=new", "--disable-gpu", "--no-first-run",
+                   "--disable-extensions", f"--user-data-dir={work / 'browser-profile'}",
+                   f"--print-to-pdf={target_pdf}", "--no-pdf-header-footer", source_html.as_uri()]
+        result = subprocess.run(command, capture_output=True, timeout=120,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode != 0 or not target_pdf.is_file():
+            raise RuntimeError("浏览器生成 PDF 失败：" + result.stderr.decode("utf-8", "replace")[-250:])
+        with pymupdf.open(target_pdf) as document:
+            if not document.page_count or not document[0].get_text().strip():
+                raise RuntimeError("生成的 PDF 为空")
+        target_pdf.replace(output)
+    return output

@@ -30,6 +30,7 @@ def prompt(page: int, ocr: str) -> str:
     return (
         "你正在逐页录入小学奥数试卷。附件只有一张题目卷页面；以图像为准，OCR 只是辅助，私有公式字形可能全错。"
         "请找出该页每一道独立题目，按试卷印刷的主问题号分别输出，不得合并相邻两题，不得把页眉、页码、章节标题、满分说明当题目。"
+        "若页首在第一个新题号之前承接上一页的未完题，把这段内容录入 continuationHtml，并给 continuationBox；不把它误作新题。没有续题时两项分别给空字符串与空数组。"
         "计算题每个独立阿拉伯数字编号是一题；括号小题（1）（2）若属于同一个主问题号，则保留在该题内。"
         "每题完整重录题干与公式；方程、分数、比例、代数式、几何符号使用 MathML，文字使用简单 HTML。"
         "题干不能出现方框乱码。若看不清，按原图可辨部分录入并把疑点写在 notes，confidence=low，绝不补造。"
@@ -41,37 +42,50 @@ def prompt(page: int, ocr: str) -> str:
 
 
 def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process_callback=None) -> list[dict]:
-    codex = shutil.which("codex")
-    if not codex:
-        raise RuntimeError("未安装 Codex CLI")
     work_folder = work_folder.resolve()
     result_file = work_folder / f"page-transcription-{page:03}.json"
-    result_file.unlink(missing_ok=True)
-    command = [codex, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-               "-c", 'model_reasoning_effort="high"', "--sandbox", "read-only", "--skip-git-repo-check",
-               "-C", str(work_folder), "--output-schema", str(SCHEMA), "--output-last-message", str(result_file),
-               "--image", str(page_image.resolve()), "-"]
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                               text=True, encoding="utf-8", errors="replace", cwd=work_folder, creationflags=flags)
-    if process_callback:
-        process_callback(process)
-    try:
-        log, _ = process.communicate(prompt(page, ocr), timeout=900)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
-        raise RuntimeError("逐页识别超时（15 分钟）")
-    finally:
+    cached = json.loads(result_file.read_text(encoding="utf-8")) if page == 1 and result_file.is_file() else None
+    # Reuse a previously paid-for first-page transcription that failed solely
+    # because an unnumbered standalone question was mistaken for a continuation.
+    if cached and cached.get("questions") == [] and cached.get("continuationHtml"):
+        data = cached
+    else:
+        codex = shutil.which("codex")
+        if not codex:
+            raise RuntimeError("未安装 Codex CLI")
+        result_file.unlink(missing_ok=True)
+        command = [codex, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+                   "-c", 'model_reasoning_effort="high"', "--sandbox", "read-only", "--skip-git-repo-check",
+                   "-C", str(work_folder), "--output-schema", str(SCHEMA), "--output-last-message", str(result_file),
+                   "--image", str(page_image.resolve()), "-"]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   text=True, encoding="utf-8", errors="replace", cwd=work_folder, creationflags=flags)
         if process_callback:
-            process_callback(None)
-    if process.returncode or not result_file.is_file():
-        raise RuntimeError("逐页切题失败：" + re.sub(r"\s+", " ", log[-600:])[:300])
-    data = json.loads(result_file.read_text(encoding="utf-8"))
+            process_callback(process)
+        try:
+            log, _ = process.communicate(prompt(page, ocr), timeout=900)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise RuntimeError("逐页识别超时（15 分钟）")
+        finally:
+            if process_callback:
+                process_callback(None)
+        if process.returncode or not result_file.is_file():
+            raise RuntimeError("逐页切题失败：" + re.sub(r"\s+", " ", log[-600:])[:300])
+        data = json.loads(result_file.read_text(encoding="utf-8"))
     questions = data.get("questions")
-    if not isinstance(questions, list) or not questions:
+    continuation = safe_markup(data.get("continuationHtml", ""))
+    continuation_box = _box(data.get("continuationBox", []), False)
+    if not isinstance(questions, list) or not questions and not continuation:
         raise ValueError("这一页未识别出题目")
     output, seen = [], set()
+    if continuation:
+        if not continuation_box:
+            raise ValueError("跨页续题缺少原页位置")
+        output.append({"number": 0, "stemHtml": continuation, "box": continuation_box,
+                       "figureBox": [], "notes": "承接上一页", "confidence": "medium"})
     for question in questions:
         number = question.get("number")
         if not isinstance(number, int) or isinstance(number, bool) or number < 1 or number > 999 or number in seen:
@@ -98,6 +112,20 @@ def _crop(page_image: Path, box: list[float], target: Path, padding: int = 8) ->
         right = min(image.width, round(box[2] * image.width) + padding)
         bottom = min(image.height, round(box[3] * image.height) + padding)
         image.crop((left, top, right, bottom)).save(target)
+
+
+def _append_crop(first: Path, continuation: Path) -> None:
+    """Keep both pages visible to the answer model when a question crosses pages."""
+    from PIL import Image
+
+    with Image.open(first) as top_image, Image.open(continuation) as bottom_image:
+        top = top_image.convert("RGB")
+        bottom = bottom_image.convert("RGB")
+        width = max(top.width, bottom.width)
+        joined = Image.new("RGB", (width, top.height + bottom.height + 24), "white")
+        joined.paste(top, (0, 0))
+        joined.paste(bottom, (0, top.height + 24))
+        joined.save(first)
 
 
 def clean_top_fragment(path: Path) -> bool:
@@ -196,6 +224,23 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
         questions = transcribe(image, ocr, page_number, work, process_callback)
         for item in questions:
             number = item["number"]
+            if number == 0:
+                if not new_data:
+                    number = 1
+                    item = {**item, "number": number, "box": [0.0, 0.0, 1.0, 1.0],
+                            "notes": "首页无印刷题号，暂按第1题录入；请核对原页题干与题号",
+                            "confidence": "low"}
+                else:
+                    previous = new_data[-1]
+                    previous["stemHtml"] += item["stemHtml"]
+                    previous["rawText"] += "\n" + re.sub(r"<[^>]+>", "", html.unescape(item["stemHtml"]))
+                    previous["warnings"].append(f"第 {page_number} 页有续题，请核对跨页拼接")
+                    previous["continuationPageImage"] = f"/api/uploads/{upload_id}/files/{image.name}"
+                    continuation_crop = folder / f"question-{len(new_data):03}-continuation.png"
+                    if not _render_pdf_crop(folder / "original.pdf", page_number, len(pages), item["box"], continuation_crop):
+                        _crop(image, item["box"], continuation_crop)
+                    _append_crop(folder / Path(previous["questionCropImage"]).name, continuation_crop)
+                    continue
             if number in seen:
                 raise ValueError(f"第 {number} 题在不同页重复，需人工确认")
             seen.add(number)
@@ -234,7 +279,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             new_data.append({"number": number, "page": page_number, "mode": upload["mode"],
                              "rawText": re.sub(r"<[^>]+>", "", html.unescape(item["stemHtml"])),
                              "stemHtml": item["stemHtml"], "figureHtml": figure_html,
-                             "answerHtml": "", "analysisHtml": "", "source": source_from_filename(upload["filename"]),
+                             "answerHtml": "", "analysisHtml": "", "source": upload["source_label"] or source_from_filename(upload["filename"]),
                              "topic": "杂题", "difficulty": "中档", "secondaryTags": [],
                              "pageImage": f"/api/uploads/{upload_id}/files/{image.name}",
                              "questionCropImage": f"/api/uploads/{upload_id}/files/{crop_name}",

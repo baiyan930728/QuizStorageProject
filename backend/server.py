@@ -111,6 +111,8 @@ def initialize(db: sqlite3.Connection) -> None:
       UNIQUE(batch_id, number)
     );
     CREATE INDEX IF NOT EXISTS questions_batch_number ON questions(batch_id, number);
+    CREATE INDEX IF NOT EXISTS questions_filter_source ON questions(source,difficulty,batch_id);
+    CREATE INDEX IF NOT EXISTS questions_filter_difficulty ON questions(difficulty);
     CREATE TABLE IF NOT EXISTS revisions (
       id INTEGER PRIMARY KEY AUTOINCREMENT, question_id TEXT NOT NULL REFERENCES questions(id),
       version INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
@@ -133,6 +135,9 @@ def initialize(db: sqlite3.Connection) -> None:
     );
     CREATE INDEX IF NOT EXISTS question_tags_tag ON question_tags(tag_id,question_id);
     CREATE UNIQUE INDEX IF NOT EXISTS one_primary_tag_per_question ON question_tags(question_id) WHERE is_primary=1;
+    CREATE TABLE IF NOT EXISTS source_labels (
+      name TEXT PRIMARY KEY, created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS uploads (
       id TEXT PRIMARY KEY, filename TEXT NOT NULL, file_ext TEXT NOT NULL,
       status TEXT NOT NULL, question_count INTEGER NOT NULL, actor TEXT NOT NULL,
@@ -152,10 +157,31 @@ def initialize(db: sqlite3.Connection) -> None:
     upload_columns = {row[1] for row in db.execute("PRAGMA table_info(uploads)")}
     for column, definition in (("answer_filename", "TEXT NOT NULL DEFAULT ''"),
                                ("answer_ext", "TEXT NOT NULL DEFAULT ''"),
-                               ("mode", "TEXT NOT NULL DEFAULT 'question_only'")):
+                               ("mode", "TEXT NOT NULL DEFAULT 'question_only'"),
+                               ("source_label", "TEXT NOT NULL DEFAULT ''"),
+                               ("batch_name", "TEXT NOT NULL DEFAULT ''"),
+                               ("is_exam", "INTEGER NOT NULL DEFAULT 1")):
         if column not in upload_columns:
             db.execute(f"ALTER TABLE uploads ADD COLUMN {column} {definition}")
+    if not any(row[1] == "is_exam" for row in db.execute("PRAGMA table_info(batches)")):
+        db.execute("ALTER TABLE batches ADD COLUMN is_exam INTEGER NOT NULL DEFAULT 1")
     stamp = now()
+    for label in ("YW", "BB", "GT"):
+        db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (label, stamp))
+    for row in db.execute("SELECT DISTINCT source FROM questions WHERE source!=''"):
+        db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (row[0], stamp))
+    for row in db.execute("SELECT id,filename,source_label,batch_name,is_exam FROM uploads"):
+        label = row["source_label"] or source_from_filename(row["filename"])
+        db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (label, stamp))
+        if not row["source_label"]:
+            db.execute("UPDATE uploads SET source_label=? WHERE id=?", (label, row["id"]))
+        if not row["batch_name"]:
+            db.execute("UPDATE uploads SET batch_name=? WHERE id=?", (Path(row["filename"]).stem[:120], row["id"]))
+        db.execute("INSERT OR IGNORE INTO batches(id,title,source,created_at,is_exam) VALUES (?,?,?,?,?)",
+                   (row["id"], row["batch_name"] or Path(row["filename"]).stem[:120], label, stamp, row["is_exam"]))
+        db.execute("UPDATE batches SET is_exam=? WHERE id=?", (row["is_exam"], row["id"]))
+        db.execute("UPDATE batches SET title=? WHERE id=? AND title=?",
+                   (row["batch_name"] or Path(row["filename"]).stem[:120], row["id"], row["filename"]))
     for primary in PRIMARY_TAGS:
         db.execute("INSERT OR IGNORE INTO tags(parent_id,name,created_at) VALUES (NULL,?,?)", (primary, stamp))
         parent_id = db.execute("SELECT id FROM tags WHERE parent_id IS NULL AND name=?", (primary,)).fetchone()[0]
@@ -188,12 +214,12 @@ def assign_tags(db: sqlite3.Connection, question_id: str, primary_id: int, secon
 
 def import_topic_tags(db: sqlite3.Connection, question_id: str, topic: str) -> None:
     parts = [part.strip() for part in topic.split('·', 1)]
-    aliases = {'计算模块': '计算', '数与计算': '计算', '几何模块': '几何', '应用题模块': '应用题',
+    aliases = {'计算模块': '计算', '数与计算': '计算', '几何模块': '几何', '应用题模块': '应用题', '工程': '应用题',
                '计数模块': '计数', '数论模块': '数论', '平均数': '应用题'}
     primary_name = aliases.get(parts[0], parts[0])
     if primary_name not in PRIMARY_TAGS:
         primary_name = '杂题'
-    secondary_name = parts[1] if len(parts) > 1 else ('' if parts[0] in PRIMARY_TAGS else parts[0])
+    secondary_name = ('工程问题' if parts[0] == '工程' else parts[1]) if len(parts) > 1 else ('' if parts[0] in PRIMARY_TAGS else parts[0])
     primary_id = db.execute("SELECT id FROM tags WHERE parent_id IS NULL AND name=?", (primary_name,)).fetchone()[0]
     if not secondary_name:
         assign_tags(db, question_id, primary_id, [])
@@ -303,7 +329,7 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
         return {"inserted": 0, "skipped": len(rows)}
     stamp = now()
     upload = db.execute("SELECT * FROM uploads WHERE id=?", (rows[0]["upload_id"],)).fetchone()
-    db.execute("INSERT OR IGNORE INTO batches VALUES (?,?,?,?)", (upload["id"], upload["filename"], prepared[0][1]["source"], stamp))
+    db.execute("INSERT OR IGNORE INTO batches(id,title,source,created_at,is_exam) VALUES (?,?,?,?,?)", (upload["id"], upload["batch_name"] or Path(upload["filename"]).stem, prepared[0][1]["source"], stamp, upload["is_exam"]))
     for row, q in prepared:
         db.execute("""INSERT INTO questions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (q["id"], q["batchId"], q["number"], q["source"], q["topic"], q["difficulty"],
@@ -416,7 +442,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
         def do_GET(self):
             url = urlparse(self.path)
             if url.path == "/health":
-                return self.respond(200, {"ok": True})
+                return self.respond(200, {"ok": True, "codexAvailable": ensure_runner() is not None})
             if unquote(url.path) == "/登录.html":
                 return super().do_GET()
             with database(db_path) as db:
@@ -460,13 +486,40 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     return self.respond(200, draft_record(row)) if row else self.respond(404, {"error": "草稿不存在"})
                 if url.path == "/api/tags":
                     return self.respond(200, tag_tree(db))
+                if url.path == "/api/source-labels":
+                    return self.respond(200, [r[0] for r in db.execute("SELECT name FROM source_labels ORDER BY name")])
                 if url.path == "/api/questions":
-                    batch = parse_qs(url.query).get("batch_id", [None])[0]
-                    sql = "SELECT * FROM questions" + (" WHERE batch_id=?" if batch else "") + " ORDER BY batch_id, number"
-                    rows = db.execute(sql, (batch,) if batch else ()).fetchall()
-                    return self.respond(200, [row_record(r) for r in rows])
+                    filters = parse_qs(url.query)
+                    conditions, values = [], []
+                    for key, column in (("batch_id", "q.batch_id"), ("source", "q.source"), ("difficulty", "q.difficulty")):
+                        if filters.get(key, [""])[0]:
+                            conditions.append(f"{column}=?")
+                            values.append(filters[key][0])
+                    if filters.get("primary", [""])[0]:
+                        conditions.append("EXISTS (SELECT 1 FROM question_tags qt JOIN tags t ON t.id=qt.tag_id WHERE qt.question_id=q.id AND qt.is_primary=1 AND t.name=?)")
+                        values.append(filters["primary"][0])
+                    if filters.get("tag_id", [""])[0]:
+                        try:
+                            tag_id = int(filters["tag_id"][0])
+                        except ValueError:
+                            return self.respond(400, {"error": "知识点标签无效"})
+                        conditions.append("EXISTS (SELECT 1 FROM question_tags qt WHERE qt.question_id=q.id AND qt.tag_id=?)")
+                        values.append(tag_id)
+                    if filters.get("q", [""])[0].strip():
+                        term = "%" + filters["q"][0].strip()[:100].replace("%", "\\%").replace("_", "\\_") + "%"
+                        conditions.append("(q.stem_html LIKE ? ESCAPE '\\' OR q.source LIKE ? ESCAPE '\\' OR q.topic LIKE ? ESCAPE '\\')")
+                        values.extend((term, term, term))
+                    sql = "SELECT q.* FROM questions q" + (" WHERE " + " AND ".join(conditions) if conditions else "") + " ORDER BY q.batch_id,q.number"
+                    records = [row_record(row) for row in db.execute(sql, values)]
+                    if records:
+                        tags_by_question = {}
+                        for tagged in db.execute("SELECT question_id,tag_id FROM question_tags"):
+                            tags_by_question.setdefault(tagged[0], []).append(tagged[1])
+                        for record in records:
+                            record["tagIds"] = tags_by_question.get(record["id"], [])
+                    return self.respond(200, records)
                 if url.path == "/api/batches":
-                    return self.respond(200, [dict(r) for r in db.execute("SELECT * FROM batches ORDER BY created_at DESC")])
+                    return self.respond(200, [dict(r) for r in db.execute("SELECT * FROM batches WHERE is_exam=1 ORDER BY created_at DESC")])
                 if url.path.startswith("/api/questions/"):
                     rest = url.path[len("/api/questions/"):]
                     if rest.endswith("/tags"):
@@ -527,7 +580,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         db.execute("DELETE FROM sessions WHERE token_hash=?", (self.session["token_hash"],))
                         db.commit()
                 return self.respond(200, {"ok": True}, "quiz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
-            if path == "/api/users" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop") or path.endswith("/codex"):
+            if path == "/api/users" or path == "/api/source-labels" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop") or path.endswith("/codex") or path.endswith("/answer-pdf") or path.endswith("/review-all"):
                 with database(db_path) as db:
                     actor = self.authenticate(db)
                     if not actor:
@@ -535,6 +588,62 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     if actor["role"] != "admin" or not self.csrf_ok():
                         return self.respond(403, {"error": "需要管理员权限及有效登录"})
                     try:
+                        if path.startswith("/api/uploads/") and path.endswith("/review-all"):
+                            upload_id = path[len("/api/uploads/"):-len("/review-all")]
+                            if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+                                return self.respond(404, {"error": "上传记录不存在"})
+                            upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
+                            if not upload:
+                                return self.respond(404, {"error": "上传记录不存在"})
+                            db.execute("BEGIN IMMEDIATE")
+                            job = db.execute("SELECT status FROM codex_jobs WHERE upload_id=?", (upload_id,)).fetchone()
+                            if job and job["status"] in ("queued", "running"):
+                                raise ValueError("本批仍在生成中，请等待完成后再审核")
+                            rows = db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,)).fetchall()
+                            if not rows:
+                                raise ValueError("本批没有可审核题目")
+                            pending = [row for row in rows if row["status"] != "已入库"]
+                            required = {"stemHtml": "题干", "answerHtml": "答案", "analysisHtml": "解析", "source": "来源", "topic": "分类", "difficulty": "难度"}
+                            for row in pending:
+                                draft = draft_record(row)
+                                missing = [label for field, label in required.items() if not isinstance(draft.get(field), str) or not draft[field].strip()]
+                                if missing:
+                                    raise ValueError(f"第 {draft.get('number', row['ordinal'])} 题缺少{'、'.join(missing)}，请先补全")
+                            stamp = now()
+                            reviewed = 0
+                            for row in pending:
+                                data = json.loads(row["data_json"])
+                                if data.get("reviewed"):
+                                    continue
+                                data["reviewed"] = True
+                                db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?",
+                                           (json.dumps(data, ensure_ascii=False), stamp, row["id"]))
+                                reviewed += 1
+                            db.commit()
+                            return self.respond(200, {"reviewed": reviewed, "alreadyReviewed": len(pending) - reviewed, "alreadyPublished": len(rows) - len(pending)})
+                        if path == "/api/source-labels":
+                            body = self.body_json()
+                            label = body.get("name", "").strip() if isinstance(body, dict) and isinstance(body.get("name"), str) else ""
+                            if not re.fullmatch(r"[A-Za-z0-9_\u4e00-\u9fff-]{1,40}", label):
+                                raise ValueError("来源标签须为 1 至 40 位中英文、数字、下划线或短横线")
+                            label = label.upper() if label.isascii() else label
+                            db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (label, now()))
+                            db.commit()
+                            return self.respond(201, {"name": label})
+                        if path.startswith("/api/uploads/") and path.endswith("/answer-pdf"):
+                            from answer_pdf import generate
+                            upload_id = path[len("/api/uploads/"):-len("/answer-pdf")]
+                            if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+                                return self.respond(404, {"error": "上传记录不存在"})
+                            upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
+                            if not upload:
+                                return self.respond(404, {"error": "上传记录不存在"})
+                            drafts = [draft_record(row) for row in db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,))]
+                            if any(not draft.get("reviewed") for draft in drafts):
+                                raise ValueError("请先审核本批全部题目，再生成配套答案 PDF")
+                            folder = ROOT / "data" / "uploads" / upload_id
+                            generate(upload["batch_name"] or Path(upload["filename"]).stem, upload["source_label"], drafts, folder)
+                            return self.respond(200, {"url": f"/api/uploads/{upload_id}/files/answer-and-analysis.pdf", "questionCount": len(drafts)})
                         if path == "/api/users":
                             body = self.body_json()
                             username, password = body.get("username"), body.get("password")
@@ -573,6 +682,20 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             question_input, answer_input = decode_file(question_file), decode_file(answer_file)
                             mode = "paired" if question_input and answer_input else "question_only" if question_input else "answer_only"
                             filename, ext = (question_input or answer_input)[:2]
+                            batch_name = body.get("batchName", Path(filename).stem)
+                            if not isinstance(batch_name, str) or not 1 <= len(batch_name.strip()) <= 120:
+                                raise ValueError("试卷批次名称须为 1 至 120 个字符")
+                            batch_name = batch_name.strip()
+                            is_exam = body.get("createExamBatch", True)
+                            if not isinstance(is_exam, bool):
+                                raise ValueError("考试批次选项无效")
+                            if not is_exam and (not question_input or question_input[1] != ".pdf" or answer_input):
+                                raise ValueError("普通题库资料须单独上传 PDF 题目文件，不附答案卷")
+                            source_label = body.get("sourceLabel") or source_from_filename(filename)
+                            if not body.get("sourceLabel"):
+                                db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (source_label, now()))
+                            if not isinstance(source_label, str) or not db.execute("SELECT 1 FROM source_labels WHERE name=?", (source_label,)).fetchone():
+                                raise ValueError("请选择已保存的题目来源标签")
                             upload_id = secrets.token_hex(16)
                             folder = ROOT / "data" / "uploads" / upload_id
                             folder.mkdir(parents=True)
@@ -596,12 +719,13 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 shutil.rmtree(folder)
                                 raise
                             stamp = now()
-                            db.execute("""INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,answer_filename,answer_ext,mode)
-                                          VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                            db.execute("""INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,answer_filename,answer_ext,mode,source_label,batch_name,is_exam)
+                                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                        (upload_id, filename, ext, "待审核", len(drafts), actor["username"], stamp,
-                                        answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode))
+                                        answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode, source_label, batch_name, int(is_exam)))
+                            db.execute("INSERT INTO batches(id,title,source,created_at,is_exam) VALUES (?,?,?,?,?)", (upload_id, batch_name, source_label, stamp, int(is_exam)))
                             for ordinal, draft in enumerate(drafts, 1):
-                                draft["source"] = source_from_filename(filename)
+                                draft["source"] = source_label
                                 draft["reviewed"] = False
                                 draft["pageImage"] = f"/api/uploads/{upload_id}/files/{draft['image']}" if draft["image"] and question_input else ""
                                 draft.pop("image", None)
@@ -739,7 +863,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 raise ValueError(f"题目 ID 冲突：{q['id']}")
                             skipped += 1
                             continue
-                        db.execute("INSERT OR IGNORE INTO batches VALUES (?,?,?,?)", (q["batchId"], q.get("paperTitle", q["batchId"]), q["source"], stamp))
+                        db.execute("INSERT OR IGNORE INTO batches(id,title,source,created_at) VALUES (?,?,?,?)", (q["batchId"], q.get("paperTitle", q["batchId"]), q["source"], stamp))
                         db.execute("""INSERT INTO questions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                    (q["id"], q["batchId"], q["number"], q["source"], q["topic"], q["difficulty"],
                                     q["stemHtml"], q.get("figureHtml", ""), q["answerHtml"], q["analysisHtml"],
@@ -758,7 +882,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
 
         def do_PATCH(self):
             path = urlparse(self.path).path
-            if path.startswith("/api/drafts/") or path.startswith("/api/users/"):
+            if path.startswith("/api/drafts/") or path.startswith("/api/users/") or path.startswith("/api/uploads/"):
                 with database(db_path) as db:
                     actor = self.authenticate(db)
                     if not actor:
@@ -769,6 +893,19 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         body = self.body_json()
                         if not isinstance(body, dict):
                             raise ValueError("请求无效")
+                        if path.startswith("/api/uploads/"):
+                            upload_id = unquote(path[len("/api/uploads/"):])
+                            upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
+                            if not upload:
+                                return self.respond(404, {"error": "上传记录不存在"})
+                            batch_name = body.get("batchName")
+                            if not isinstance(batch_name, str) or not 1 <= len(batch_name.strip()) <= 120:
+                                raise ValueError("试卷批次名称须为 1 至 120 个字符")
+                            batch_name = batch_name.strip()
+                            db.execute("UPDATE uploads SET batch_name=? WHERE id=?", (batch_name, upload_id))
+                            db.execute("UPDATE batches SET title=? WHERE id=?", (batch_name, upload_id))
+                            db.commit()
+                            return self.respond(200, dict(db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()))
                         if path.startswith("/api/users/"):
                             username = unquote(path[len("/api/users/"):])
                             user = db.execute("SELECT * FROM users WHERE username=? AND role='teacher'", (username,)).fetchone()

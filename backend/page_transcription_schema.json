@@ -1,6 +1,8 @@
 {
   "type": "object",
   "properties": {
+    "continuationHtml": {"type": "string"},
+    "continuationBox": {"type": "array", "items": {"type": "number"}},
     "questions": {
       "type": "array",
       "items": {
@@ -18,6 +20,6 @@
       }
     }
   },
-  "required": ["questions"],
+  "required": ["continuationHtml", "continuationBox", "questions"],
   "additionalProperties": false
 }

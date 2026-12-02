@@ -5,11 +5,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from codex_assist import Runner, enqueue, job_record, safe_markup, validate_response
+from codex_assist import Runner, enqueue, job_record, question_timeout_seconds, safe_markup, validate_response
 from server import database, initialize
 
 
 class CodexAssistTest(unittest.TestCase):
+    def test_question_timeout_configuration(self):
+        with patch.dict("os.environ", {"QUIZ_CODEX_QUESTION_TIMEOUT_SECONDS": "120"}):
+            self.assertEqual(question_timeout_seconds(), 120)
+        with patch.dict("os.environ", {"QUIZ_CODEX_QUESTION_TIMEOUT_SECONDS": "1"}):
+            self.assertEqual(question_timeout_seconds(), 30)
+
     def test_queue_is_reusable_and_never_publishes(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "test.sqlite3"
@@ -67,6 +73,42 @@ class CodexAssistTest(unittest.TestCase):
                 self.assertEqual(saved["answerHtml"], result["answerHtml"])
                 self.assertFalse(saved["reviewed"])
                 self.assertEqual(job_record(db, upload_id)["status"], "completed")
+
+    def test_failed_question_does_not_block_next_question(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "data" / "test.sqlite3"
+            upload_id = "c" * 32
+            (root / "data" / "uploads" / upload_id).mkdir(parents=True)
+            with database(path) as db:
+                initialize(db)
+                db.execute("INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at) VALUES (?,?,?,?,?,?,?)",
+                           (upload_id, "test.pdf", ".pdf", "待审核", 2, "admin", "now"))
+                for number in (1, 2):
+                    data = {"number": number, "page": 1, "stemHtml": f"<p>第{number}题</p>",
+                            "answerHtml": "", "analysisHtml": "", "reviewed": False,
+                            "transcriptionVersion": 1}
+                    db.execute("INSERT INTO drafts VALUES (?,?,?,?,?,?,?)",
+                               (f"{upload_id}-{number:03}", upload_id, number, 1, "待审核", json.dumps(data), "now"))
+                enqueue(db, upload_id, "now")
+            result = {"draftId": upload_id + "-002", "stemHtml": "<p>第2题</p>",
+                      "answerHtml": "<math><mn>7</mn></math>", "analysisHtml": "<p>算得七。</p>",
+                      "topic": "计算", "difficulty": "易", "secondaryTags": [],
+                      "handwrittenMethod": "", "methodUsed": "independent", "methodDecision": "独立计算",
+                      "notes": "", "confidence": "high", "checkExpression": "3+4", "checkResult": "7", "symbolicCheck": True}
+            with patch("server.ROOT", root), patch("codex_assist.ROOT", root), \
+                 patch("page_transcription.rebuild_upload", return_value=2), \
+                 patch("codex_assist.run_group", side_effect=[RuntimeError("单题解析超时"), [result]]) as model:
+                Runner(path)._process(upload_id)
+            self.assertEqual(model.call_count, 2)
+            self.assertTrue(all(len(call.args[0]) == 1 for call in model.call_args_list))
+            with database(path) as db:
+                rows = db.execute("SELECT data_json FROM drafts ORDER BY ordinal").fetchall()
+                failed, succeeded = (json.loads(row[0]) for row in rows)
+                self.assertEqual(failed["answerHtml"], "")
+                self.assertIn("人工完成", failed["codexStatus"])
+                self.assertEqual(succeeded["answerHtml"], result["answerHtml"])
+                self.assertEqual(job_record(db, upload_id)["status"], "partial")
 
 
 if __name__ == "__main__":

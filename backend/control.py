@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import secrets
+import shutil
 import socket
 import sqlite3
 import subprocess
@@ -20,6 +22,24 @@ CONTROL = DATA / "server-control.json"
 LOG = DATA / "server.log"
 PORT = 8000
 BASE = f"http://127.0.0.1:{PORT}"
+
+
+def find_codex_cli() -> str | None:
+    command = shutil.which("codex")
+    if command:
+        return command
+    if sys.platform != "win32":
+        return None
+    try:
+        result = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation)"],
+            capture_output=True, text=True, timeout=8, check=False)
+        location = result.stdout.strip()
+        candidate = Path(location) / "app" / "resources" / "codex.exe"
+        return str(candidate) if location and candidate.is_file() else None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
 
 
 def healthy() -> bool:
@@ -60,9 +80,16 @@ def start() -> int:
     token = secrets.token_urlsafe(32)
     command = [sys.executable, str(ROOT / "backend" / "server.py"), "serve", "--db", str(DB),
                "--host", "127.0.0.1", "--port", str(PORT), "--control-token", token, "--codex-assist"]
+    environment = os.environ.copy()
+    codex_cli = find_codex_cli()
+    if codex_cli:
+        environment["PATH"] = str(Path(codex_cli).parent) + os.pathsep + environment.get("PATH", "")
+    else:
+        print("启动时未找到 Codex CLI，上传识别将不可用。")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with LOG.open("ab") as log:
-        process = subprocess.Popen(command, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=flags)
+        process = subprocess.Popen(command, cwd=ROOT, env=environment, stdin=subprocess.DEVNULL,
+                                   stdout=log, stderr=log, creationflags=flags)
     for _ in range(30):
         if healthy():
             CONTROL.write_text(json.dumps({"pid": process.pid, "port": PORT, "token": token}), encoding="utf-8")
