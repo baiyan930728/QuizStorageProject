@@ -6,6 +6,10 @@ import json
 import re
 import shutil
 import subprocess
+import time
+
+import page_cache
+from task_pool import completed_tasks, worker_count, terminate_process
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,6 +35,8 @@ def prompt(page: int, ocr: str) -> str:
         "你正在逐页录入小学奥数试卷。附件只有一张题目卷页面；以图像为准，OCR 只是辅助，私有公式字形可能全错。"
         "请找出该页每一道独立题目，按试卷印刷的主问题号分别输出，不得合并相邻两题，不得把页眉、页码、章节标题、满分说明当题目。"
         "若页首在第一个新题号之前承接上一页的未完题，把这段内容录入 continuationHtml，并给 continuationBox；不把它误作新题。没有续题时两项分别给空字符串与空数组。"
+        "续题还必须检查配图：continuationBox 包含本页续题文字及完整配图，continuationFigureBox 仅框续题配图（含全部顶点编号、点名、箭头、单位和图注），没有配图给空数组。"
+        "即使本页续题只有图片没有文字，也必须返回 continuationBox 和 continuationFigureBox，continuationHtml 可为空。不得把续题图丢弃或归给下一题。"
         "计算题每个独立阿拉伯数字编号是一题；括号小题（1）（2）若属于同一个主问题号，则保留在该题内。"
         "每题完整重录题干与公式；方程、分数、比例、代数式、几何符号使用 MathML，文字使用简单 HTML。"
         "题干不能出现方框乱码。若看不清，按原图可辨部分录入并把疑点写在 notes，confidence=low，绝不补造。"
@@ -44,12 +50,18 @@ def prompt(page: int, ocr: str) -> str:
 def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process_callback=None) -> list[dict]:
     work_folder = work_folder.resolve()
     result_file = work_folder / f"page-transcription-{page:03}.json"
-    cached = json.loads(result_file.read_text(encoding="utf-8")) if page == 1 and result_file.is_file() else None
-    # Reuse a previously paid-for first-page transcription that failed solely
-    # because an unnumbered standalone question was mistaken for a continuation.
-    if cached and cached.get("questions") == [] and cached.get("continuationHtml"):
-        data = cached
-    else:
+    started = time.monotonic()
+    request_prompt = prompt(page, ocr)
+    cache_file = work_folder / f"page-transcription-{page:03}.cache.json"
+    key = page_cache.fingerprint(page_image, request_prompt, SCHEMA)
+    data = page_cache.load(cache_file, key)
+    cache_hit = data is not None
+    if cache_hit:
+        try:
+            parse_page(data)
+        except (ValueError, TypeError, AttributeError):
+            data, cache_hit = None, False
+    if not cache_hit:
         codex = shutil.which("codex")
         if not codex:
             raise RuntimeError("未安装 Codex CLI")
@@ -64,9 +76,9 @@ def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process
         if process_callback:
             process_callback(process)
         try:
-            log, _ = process.communicate(prompt(page, ocr), timeout=900)
+            log, _ = process.communicate(request_prompt, timeout=900)
         except subprocess.TimeoutExpired:
-            process.kill()
+            terminate_process(process)
             process.communicate()
             raise RuntimeError("逐页识别超时（15 分钟）")
         finally:
@@ -75,17 +87,31 @@ def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process
         if process.returncode or not result_file.is_file():
             raise RuntimeError("逐页切题失败：" + re.sub(r"\s+", " ", log[-600:])[:300])
         data = json.loads(result_file.read_text(encoding="utf-8"))
+    output = parse_page(data)
+    page_cache.save(cache_file, key, data)
+    if cache_hit:
+        result_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    (work_folder / f"page-transcription-{page:03}.metrics.json").write_text(
+        json.dumps({"durationSeconds": round(time.monotonic() - started, 3), "cacheHit": cache_hit,
+                    "reasoningEffort": "high", "questionCount": len(output)}), encoding="utf-8")
+    return output
+
+
+def parse_page(data) -> list[dict]:
+    if not isinstance(data, dict):
+        raise ValueError("逐页结果不是对象")
     questions = data.get("questions")
     continuation = safe_markup(data.get("continuationHtml", ""))
     continuation_box = _box(data.get("continuationBox", []), False)
-    if not isinstance(questions, list) or not questions and not continuation:
+    continuation_figure = _box(data.get("continuationFigureBox", []), False)
+    if not isinstance(questions, list) or not questions and not (continuation or continuation_figure):
         raise ValueError("这一页未识别出题目")
     output, seen = [], set()
-    if continuation:
+    if continuation or continuation_figure:
         if not continuation_box:
             raise ValueError("跨页续题缺少原页位置")
         output.append({"number": 0, "stemHtml": continuation, "box": continuation_box,
-                       "figureBox": [], "notes": "承接上一页", "confidence": "medium"})
+                       "figureBox": continuation_figure, "notes": "承接上一页", "confidence": "medium"})
     for question in questions:
         number = question.get("number")
         if not isinstance(number, int) or isinstance(number, bool) or number < 1 or number > 999 or number in seen:
@@ -101,6 +127,35 @@ def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process
                        "figureBox": _box(question.get("figureBox"), False),
                        "notes": str(question.get("notes", ""))[:500], "confidence": question["confidence"]})
     return output
+
+
+def join_continuation_html(first: str, continuation: str) -> str:
+    """Avoid inserting a paragraph break into a sentence split by a page."""
+    if first.rstrip().endswith('</p>') and continuation.lstrip().startswith('<p>') and not re.search(r'[。！？；：]\s*</p>\s*$', first):
+        return first.rstrip()[:-4] + continuation.lstrip()[3:]
+    return first + continuation
+
+
+def attach_continuation_figure(previous: dict, item: dict, folder: Path, image: Path,
+                               page_number: int, page_count: int, upload_id: str, ordinal: int):
+    if not item.get('figureBox'):
+        return
+    name = f'figure-{ordinal:03}-continuation-{page_number:03}.png'
+    target = folder / name
+    if not _render_pdf_crop(folder / 'original.pdf', page_number, page_count, item['figureBox'], target):
+        _crop(image, item['figureBox'], target, padding=5)
+    clean_top_fragment(target)
+    previous.setdefault('figureSources', []).append({'page': page_number, 'box': item['figureBox']})
+    existing = previous.get('figureCropImage')
+    if existing:
+        _append_crop(folder / Path(existing).name, target)
+    else:
+        url = f'/api/uploads/{upload_id}/files/{name}'
+        previous['figureCropImage'] = url
+        previous['figureHtml'] = f'<img src="{url}" alt="第{previous["number"]}题原卷题图，含续页图形标注">'
+    previous['warnings'] = [warning for warning in previous.get('warnings', []) if '本页未见本题所指' not in warning]
+    if '本页未见本题所指' in previous.get('transcriptionNotes', ''):
+        previous['transcriptionNotes'] = f'跨页题已拼接，并从第 {page_number} 页补全题图。'
 
 
 def _crop(page_image: Path, box: list[float], target: Path, padding: int = 8) -> None:
@@ -188,7 +243,7 @@ def _render_pdf_crop(pdf: Path, page_number: int, page_count: int,
     return True
 
 
-def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callback=None) -> int:
+def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callback=None, stop_event=None) -> int:
     """Replace untouched heuristic drafts with page transcriptions, keeping a backup."""
     from server import ROOT, database, now, source_from_filename
 
@@ -217,11 +272,31 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
     new_data, seen = [], set()
     work = folder / "codex-work"
     work.mkdir(exist_ok=True)
-    for page_number, image in enumerate(pages, 1):
-        if progress:
-            progress(f"逐页识别题目 {page_number}/{len(pages)}")
+    def recognize(item):
+        page_number, image = item
         ocr = "\n".join(d.get("rawText", "") for d in old_data if d.get("page") == page_number)
-        questions = transcribe(image, ocr, page_number, work, process_callback)
+        return transcribe(image, ocr, page_number, work, process_callback)
+
+    results, failures = {}, []
+    concurrency = worker_count("PAGE")
+    if progress:
+        progress(f"逐页识别题目 0/{len(pages)}（最多 {concurrency} 页并行）")
+    for (page_number, image), questions, error in completed_tasks(
+            enumerate(pages, 1), recognize, concurrency, stop_event):
+        if error:
+            failures.append((page_number, str(error)))
+        else:
+            results[page_number] = questions
+        if progress:
+            progress(f"逐页识别题目 {len(results) + len(failures)}/{len(pages)}（成功 {len(results)} 页，失败 {len(failures)} 页）")
+    if stop_event is not None and stop_event.is_set():
+        raise InterruptedError("逐页识别已暂停；合格页面已缓存")
+    if failures:
+        details = "；".join(f"第 {page} 页：{error}" for page, error in sorted(failures))
+        raise ValueError(f"{len(failures)} 页识别失败，{len(results)} 页成功结果已保留；重试仅补失败或已失效页。" + details)
+    # Page calls are independent; continuation assembly must remain in page order.
+    for page_number, image in enumerate(pages, 1):
+        questions = results[page_number]
         for item in questions:
             number = item["number"]
             if number == 0:
@@ -232,7 +307,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
                             "confidence": "low"}
                 else:
                     previous = new_data[-1]
-                    previous["stemHtml"] += item["stemHtml"]
+                    previous["stemHtml"] = join_continuation_html(previous["stemHtml"], item["stemHtml"])
                     previous["rawText"] += "\n" + re.sub(r"<[^>]+>", "", html.unescape(item["stemHtml"]))
                     previous["warnings"].append(f"第 {page_number} 页有续题，请核对跨页拼接")
                     previous["continuationPageImage"] = f"/api/uploads/{upload_id}/files/{image.name}"
@@ -240,6 +315,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
                     if not _render_pdf_crop(folder / "original.pdf", page_number, len(pages), item["box"], continuation_crop):
                         _crop(image, item["box"], continuation_crop)
                     _append_crop(folder / Path(previous["questionCropImage"]).name, continuation_crop)
+                    attach_continuation_figure(previous, item, folder, image, page_number, len(pages), upload_id, len(new_data))
                     continue
             if number in seen:
                 raise ValueError(f"第 {number} 题在不同页重复，需人工确认")
@@ -294,6 +370,9 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             new_data[-1]["transcriptionVersion"] = 1
     if not new_data:
         raise ValueError("逐页识别没有得到可录入题目")
+    for draft in new_data:
+        if '如图' in draft['stemHtml'] and not draft['figureHtml'] and '<img' not in draft['stemHtml'] and '<table' not in draft['stemHtml']:
+            draft['warnings'].append('题干引用图形，但尚未提取题图；请展开原卷核对是否跨页漏图，暂勿直接入库')
     missing = sorted(set(range(min(seen), max(seen) + 1)) - seen)
     if missing:
         raise ValueError("逐页识别缺少题号：" + "、".join(map(str, missing[:20])) + "；未覆盖原草稿")

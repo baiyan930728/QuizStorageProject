@@ -153,9 +153,11 @@ def initialize(db: sqlite3.Connection) -> None:
                                ("batch_name", "TEXT NOT NULL DEFAULT ''"),
                                ("is_exam", "INTEGER NOT NULL DEFAULT 1"),
                                ("auto_answer_pdf", "INTEGER NOT NULL DEFAULT 0"),
-                               ("pdf_status", "TEXT NOT NULL DEFAULT ''")):
+                               ("pdf_status", "TEXT NOT NULL DEFAULT ''"),
+                               ("client_request_id", "TEXT")):
         if column not in upload_columns:
             db.execute(f"ALTER TABLE uploads ADD COLUMN {column} {definition}")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS upload_client_request ON uploads(actor,client_request_id) WHERE client_request_id IS NOT NULL")
     if not any(row[1] == "is_exam" for row in db.execute("PRAGMA table_info(batches)")):
         db.execute("ALTER TABLE batches ADD COLUMN is_exam INTEGER NOT NULL DEFAULT 1")
     migrate_combination(db)
@@ -437,15 +439,27 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
             url = urlparse(self.path)
             if url.path == "/health":
                 return self.respond(200, {"ok": True, "codexAvailable": ensure_runner() is not None})
-            if unquote(url.path) == "/登录.html":
-                return super().do_GET()
+            if url.path == "/":
+                self.send_response(302)
+                self.send_header("Location", "/index.html")
+                self.end_headers()
+                return
+            if unquote(url.path) in ("/index.html", "/登录.html"):
+                content = (PROTOTYPE / "登录.html").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
             with database(db_path) as db:
                 actor = self.authenticate(db)
                 if not actor:
                     if url.path.startswith('/api/'):
                         return self.respond(401, {"error": "请先登录"})
                     self.send_response(302)
-                    self.send_header("Location", "/" + quote("登录.html"))
+                    self.send_header("Location", "/index.html")
                     self.end_headers()
                     return
                 if url.path == "/api/me":
@@ -459,7 +473,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     return self.respond(200, [dict(r) for r in db.execute("SELECT username,role,active FROM users ORDER BY role,username")])
                 if url.path == "/api/uploads":
                     return self.respond(200, [dict(r) for r in db.execute(
-                        "SELECT u.*,j.status AS codex_status,j.stage AS codex_stage,j.done_count AS codex_done "
+                        "SELECT u.*,j.status AS codex_status,j.stage AS codex_stage,j.done_count AS codex_done,j.total_count AS codex_total,j.error AS codex_error,j.results_ready AS codex_results_ready,j.retry_round AS codex_retry_round "
                         "FROM uploads u LEFT JOIN codex_jobs j ON j.upload_id=u.id ORDER BY u.created_at DESC")])
                 if url.path.startswith("/api/uploads/"):
                     parts = url.path.split("/")
@@ -529,11 +543,6 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     return self.respond(200, row_record(row)) if row else self.respond(404, {"error": "题目不存在"})
                 if url.path.startswith("/api/"):
                     return self.respond(404, {"error": "接口不存在"})
-            if url.path == "/":
-                self.send_response(302)
-                self.send_header("Location", "/" + quote("YW-2手写答案融合样例.html"))
-                self.end_headers()
-                return
             return super().do_GET()
 
         def do_POST(self):
@@ -647,9 +656,16 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             db.commit()
                             return self.respond(201, {"username": username, "role": "teacher", "active": 1})
                         if path == "/api/uploads":
+                            body = self.body_json(limit=MAX_UPLOAD * 3)
+                            request_id = body.get("clientRequestId")
+                            if request_id is not None and (not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{16,80}", request_id)):
+                                raise ValueError("上传请求标识无效")
+                            if request_id:
+                                saved = db.execute("SELECT id,filename,question_count,mode,status FROM uploads WHERE actor=? AND client_request_id=?", (actor["username"], request_id)).fetchone()
+                                if saved:
+                                    return self.respond(200, {"id": saved["id"], "filename": saved["filename"], "questionCount": saved["question_count"], "mode": saved["mode"], "status": saved["status"], "reused": True})
                             if codex_enabled and not ensure_runner():
                                 return self.respond(503, {"error": "服务未找到 Codex 命令，请检查启动环境后重试；原件尚未保存"})
-                            body = self.body_json(limit=MAX_UPLOAD * 3)
                             question_file = body.get("questionFile")
                             answer_file = body.get("answerFile")
                             if question_file is None and answer_file is None and body.get("filename"):
@@ -683,8 +699,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             is_exam = body.get("createExamBatch", True)
                             if not isinstance(is_exam, bool):
                                 raise ValueError("考试批次选项无效")
-                            if not is_exam and (not question_input or question_input[1] != ".pdf" or answer_input):
-                                raise ValueError("普通题库资料须单独上传 PDF 题目文件，不附答案卷")
+                            if not is_exam and not question_input:
+                                raise ValueError("普通题库资料需要题目文件")
                             source_label = body.get("sourceLabel") or source_from_filename(filename)
                             if not body.get("sourceLabel"):
                                 db.execute("INSERT OR IGNORE INTO source_labels VALUES (?,?)", (source_label, now()))
@@ -712,14 +728,14 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 drafts = prepare_drafts(question_drafts, answer_drafts, folder, upload_id, mode)
                                 if not drafts:
                                     raise ValueError("没有提取到可读题目，请检查文件")
-                            except Exception:
+                            except Exception as error:
                                 shutil.rmtree(folder)
-                                raise
+                                raise ValueError("文件读取失败：" + str(error)[:200]) from error
                             stamp = now()
-                            db.execute("""INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,answer_filename,answer_ext,mode,source_label,batch_name,is_exam,auto_answer_pdf)
-                                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                            db.execute("""INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,answer_filename,answer_ext,mode,source_label,batch_name,is_exam,auto_answer_pdf,client_request_id)
+                                          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                                        (upload_id, filename, ext, "待审核", len(drafts), actor["username"], stamp,
-                                        answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode, source_label, batch_name, int(is_exam), int(auto_pdf)))
+                                        answer_input[0] if answer_input else "", answer_input[1] if answer_input else "", mode, source_label, batch_name, int(is_exam), int(auto_pdf), request_id))
                             db.execute("INSERT INTO batches(id,title,source,created_at,is_exam) VALUES (?,?,?,?,?)", (upload_id, batch_name, source_label, stamp, int(is_exam)))
                             for ordinal, draft in enumerate(drafts, 1):
                                 draft["source"] = source_label
@@ -998,7 +1014,7 @@ def main():
     parser.add_argument("command", choices=("serve", "init-admin", "add-user", "set-password"))
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--port", type=int, default=8080)
     parser.add_argument("--user")
     parser.add_argument("--role", choices=("admin", "teacher"), default="teacher")
     parser.add_argument("--control-token")

@@ -6,11 +6,20 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 
-from page_transcription import _box, _render_pdf_crop, clean_top_fragment, rebuild_upload
+from page_transcription import _box, _render_pdf_crop, clean_top_fragment, rebuild_upload, SCHEMA, prompt, parse_page, join_continuation_html
+import page_cache
 from server import database, initialize
 
 
 class PageTranscriptionTest(unittest.TestCase):
+    def test_image_only_continuation_retains_figure_coordinates(self):
+        result = parse_page({'questions': [], 'continuationHtml': '', 'continuationBox': [.1,.1,.8,.5],
+                             'continuationFigureBox': [.2,.2,.7,.4]})
+        self.assertEqual(result[0]['number'], 0)
+        self.assertEqual(result[0]['figureBox'], [.2,.2,.7,.4])
+        self.assertEqual(join_continuation_html('<p>这时到达编号</p>', '<p>为1的顶点。</p>'), '<p>这时到达编号为1的顶点。</p>')
+        self.assertEqual(join_continuation_html('<p>条件。</p>', '<p>下一段</p>'), '<p>条件。</p><p>下一段</p>')
+
     def test_unnumbered_first_page_uses_existing_transcription_for_review(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -23,6 +32,9 @@ class PageTranscriptionTest(unittest.TestCase):
             (work / "page-transcription-001.json").write_text(json.dumps({
                 "questions": [], "continuationHtml": "<p>没有印刷题号的完整题目</p>",
                 "continuationBox": [.1, .1, .9, .4]}, ensure_ascii=False), encoding="utf-8")
+            payload = json.loads((work / "page-transcription-001.json").read_text(encoding="utf-8"))
+            key = page_cache.fingerprint(folder / "page-001.png", prompt(1, "完整题目"), SCHEMA)
+            page_cache.save(work / "page-transcription-001.cache.json", key, payload)
             with database(db_path) as db:
                 initialize(db)
                 db.execute("INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at) VALUES (?,?,?,?,?,?,?)",
@@ -57,13 +69,16 @@ class PageTranscriptionTest(unittest.TestCase):
             first = [{"number": 1, "stemHtml": "<p>第一部分</p>", "box": [.1, .1, .9, .9],
                       "figureBox": [], "notes": "", "confidence": "high"}]
             second = [{"number": 0, "stemHtml": "<p>第二页续题</p>", "box": [.1, .1, .9, .4],
-                       "figureBox": [], "notes": "承接上一页", "confidence": "medium"}]
-            with patch("server.ROOT", root), patch("page_transcription.transcribe", side_effect=[first, second]):
+                       "figureBox": [.3,.2,.5,.35], "notes": "承接上一页", "confidence": "medium"}]
+            with patch("server.ROOT", root), patch("page_transcription.transcribe", side_effect=lambda image, ocr, number, *args: first if number == 1 else second):
                 self.assertEqual(rebuild_upload(db_path, upload_id), 1)
             with database(db_path) as db:
                 data = json.loads(db.execute("SELECT data_json FROM drafts WHERE upload_id=?", (upload_id,)).fetchone()[0])
             self.assertIn("第二页续题", data["stemHtml"])
             self.assertIn("continuationPageImage", data)
+            self.assertIn('<img', data['figureHtml'])
+            self.assertTrue((folder / Path(data['figureCropImage']).name).is_file())
+            self.assertEqual(data['figureSources'][0]['page'], 2)
             with Image.open(folder / "question-001.png") as combined:
                 self.assertGreater(combined.height, 400)
 

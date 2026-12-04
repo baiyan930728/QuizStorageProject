@@ -3,6 +3,7 @@
   "properties": {
     "continuationHtml": {"type": "string"},
     "continuationBox": {"type": "array", "items": {"type": "number"}},
+    "continuationFigureBox": {"type": "array", "items": {"type": "number"}},
     "questions": {
       "type": "array",
       "items": {
@@ -20,6 +21,6 @@
       }
     }
   },
-  "required": ["continuationHtml", "continuationBox", "questions"],
+  "required": ["continuationHtml", "continuationBox", "continuationFigureBox", "questions"],
   "additionalProperties": false
 }

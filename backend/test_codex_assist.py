@@ -96,9 +96,14 @@ class CodexAssistTest(unittest.TestCase):
                       "topic": "计算", "difficulty": "易", "secondaryTags": [],
                       "handwrittenMethod": "", "methodUsed": "independent", "methodDecision": "独立计算",
                       "notes": "", "confidence": "high", "checkExpression": "3+4", "checkResult": "7", "symbolicCheck": True}
+            def generate(drafts, *args):
+                if drafts[0]["number"] == 1:
+                    raise RuntimeError("单题解析超时")
+                return [result]
+
             with patch("server.ROOT", root), patch("codex_assist.ROOT", root), \
                  patch("page_transcription.rebuild_upload", return_value=2), \
-                 patch("codex_assist.run_group", side_effect=[RuntimeError("单题解析超时"), [result]]) as model:
+                 patch("codex_assist.run_group", side_effect=generate) as model:
                 Runner(path)._process(upload_id)
             self.assertEqual(model.call_count, 2)
             self.assertTrue(all(len(call.args[0]) == 1 for call in model.call_args_list))

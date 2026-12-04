@@ -9,12 +9,16 @@ from __future__ import annotations
 from taxonomy import CLASSIFICATION_RULE
 
 import html
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import threading
+import time
+
+from task_pool import completed_tasks, worker_count, terminate_process
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -71,6 +75,10 @@ def cli_available() -> bool:
     return shutil.which("codex") is not None
 
 
+class QuestionTimeoutError(RuntimeError):
+    pass
+
+
 def question_timeout_seconds() -> int:
     try:
         value = int(os.environ.get("QUIZ_CODEX_QUESTION_TIMEOUT_SECONDS", DEFAULT_QUESTION_TIMEOUT_SECONDS))
@@ -103,6 +111,9 @@ def initialize(db) -> None:
         db.execute("ALTER TABLE codex_jobs ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
     if "priority" not in columns:
         db.execute("ALTER TABLE codex_jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0")
+    for name in ("retry_round", "results_ready"):
+        if name not in columns:
+            db.execute(f"ALTER TABLE codex_jobs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
 
 
 def enqueue(db, upload_id: str, stamp: str) -> dict:
@@ -114,10 +125,13 @@ def enqueue(db, upload_id: str, stamp: str) -> dict:
         return job_record(db, upload_id)
     db.execute("""INSERT INTO codex_jobs(upload_id,status,done_count,total_count,error,stage,created_at,updated_at)
                   VALUES (?, 'queued',0,?,'','等待逐页识别',?,?) ON CONFLICT(upload_id) DO UPDATE SET
-                  status='queued',done_count=0,total_count=excluded.total_count,error='',stage='等待逐页识别',updated_at=excluded.updated_at""",
+                  status='queued',retry_round=0,done_count=0,total_count=excluded.total_count,error='',stage='等待逐页识别',updated_at=excluded.updated_at""",
                (upload_id, count, stamp, stamp))
     for row in db.execute("SELECT id,data_json FROM drafts WHERE upload_id=? AND status!='已入库'", (upload_id,)).fetchall():
         data = json.loads(row["data_json"])
+        # Retry a partial batch without paying for already saved successes again.
+        if existing and existing[0] == "partial" and data.get("codexSuggestion") and not data.get("codexNeedsRegeneration", True):
+            continue
         data["codexStatus"] = "排队中"
         data["codexNeedsRegeneration"] = True
         db.execute("UPDATE drafts SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
@@ -217,14 +231,16 @@ def validate_response(payload: dict, drafts: list[dict]) -> list[dict]:
 
 
 def run_group(drafts: list[dict], folder: Path, has_answer: bool,
-              process_callback=None) -> list[dict]:
+              process_callback=None, timeout_seconds=None) -> list[dict]:
+    started = time.monotonic()
+    limit = question_timeout_seconds() if timeout_seconds is None else timeout_seconds
     folder = folder.resolve()
     codex = shutil.which("codex")
     if not codex:
         raise RuntimeError("未安装 Codex CLI")
     job_dir = folder / "codex-work"
     job_dir.mkdir(exist_ok=True)
-    output = job_dir / ("result-" + drafts[0]["id"][-3:] + ".json")
+    output = job_dir / ("result-" + hashlib.sha256(drafts[0]["id"].encode()).hexdigest()[:20] + ".json")
     output.unlink(missing_ok=True)
     command = [codex, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                "-c", 'model_reasoning_effort="high"',
@@ -269,11 +285,11 @@ def run_group(drafts: list[dict], folder: Path, has_answer: bool,
     if process_callback:
         process_callback(process)
     try:
-        log, _ = process.communicate(prompt_for(drafts, has_answer), timeout=question_timeout_seconds())
+        log, _ = process.communicate(prompt_for(drafts, has_answer), timeout=limit)
     except subprocess.TimeoutExpired:
-        process.kill()
+        terminate_process(process)
         process.communicate()
-        raise RuntimeError(f"单题解析超过 {question_timeout_seconds()} 秒，待人工完成")
+        raise QuestionTimeoutError(f"单题解析超过 {limit} 秒")
     finally:
         if process_callback:
             process_callback(None)
@@ -283,7 +299,11 @@ def run_group(drafts: list[dict], folder: Path, has_answer: bool,
         payload = json.loads(output.read_text(encoding="utf-8"))
     except (ValueError, UnicodeError) as error:
         raise RuntimeError("Codex 结果格式无效") from error
-    return validate_response(payload, drafts)
+    results = validate_response(payload, drafts)
+    output.with_suffix(".metrics.json").write_text(json.dumps({
+        "durationSeconds": round(time.monotonic() - started, 3), "imageCount": len(seen),
+        "reasoningEffort": "high", "questionCount": len(drafts)}), encoding="utf-8")
+    return results
 
 
 def generate_optional_pdf(db_path: Path, upload_id: str, folder: Path) -> None:
@@ -311,7 +331,8 @@ class Runner:
         self.db_path = db_path
         self.wakeup = threading.Event()
         self.stopping = threading.Event()
-        self.process: subprocess.Popen | None = None
+        self.processes: dict[int, subprocess.Popen] = {}
+        self.process_lock = threading.Lock()
         self.thread = threading.Thread(target=self._loop, daemon=True, name="quiz-codex-worker")
 
     def start(self):
@@ -321,12 +342,26 @@ class Runner:
             db.commit()
         self.thread.start()
 
+    def _track_process(self, process):
+        owner = threading.get_ident()
+        with self.process_lock:
+            if process is None:
+                self.processes.pop(owner, None)
+            else:
+                self.processes[owner] = process
+        # Cover the race where stop() took its snapshot just before registration.
+        if process is not None and self.stopping.is_set():
+            terminate_process(process)
+
     def stop(self):
         self.stopping.set()
         self.wakeup.set()
-        if self.process and self.process.poll() is None:
-            self.process.terminate()
-        self.thread.join(timeout=5)
+        with self.process_lock:
+            active = list(self.processes.values())
+        for process in active:
+            terminate_process(process)
+        if self.thread.is_alive():
+            self.thread.join(timeout=10)
 
     def enqueue(self, db, upload_id: str):
         from server import now
@@ -338,7 +373,7 @@ class Runner:
         from server import database
         while not self.stopping.is_set():
             with database(self.db_path) as db:
-                job = db.execute("SELECT upload_id FROM codex_jobs WHERE status='queued' ORDER BY priority DESC,created_at LIMIT 1").fetchone()
+                job = db.execute("SELECT upload_id FROM codex_jobs WHERE status='queued' ORDER BY retry_round ASC,priority DESC,created_at LIMIT 1").fetchone()
             if job:
                 self._process(job[0])
             else:
@@ -354,50 +389,75 @@ class Runner:
                 db.execute("DELETE FROM codex_jobs WHERE upload_id=?", (upload_id,))
                 db.commit()
                 return
-            db.execute("UPDATE codex_jobs SET status='running',done_count=0,error='',stage='逐页识别题目',updated_at=? WHERE upload_id=?", (now(), upload_id))
+            job = db.execute("SELECT * FROM codex_jobs WHERE upload_id=?", (upload_id,)).fetchone()
+            retry = bool(job and job["retry_round"])
+            db.execute("UPDATE codex_jobs SET status='running',error='',stage=?,updated_at=? WHERE upload_id=?",
+                       ("后台补算超时题（单题限时 600 秒）" if retry else "逐页识别题目", now(), upload_id))
             db.commit()
         def progress(stage):
             with database(self.db_path) as db:
                 db.execute("UPDATE codex_jobs SET stage=?,updated_at=? WHERE upload_id=?", (stage, now(), upload_id))
                 db.commit()
         try:
-            rebuild_upload(self.db_path, upload_id, progress, lambda p: setattr(self, "process", p))
+            if not retry:
+                rebuild_upload(self.db_path, upload_id, progress, self._track_process, self.stopping)
         except Exception as error:
             with database(self.db_path) as db:
-                db.execute("UPDATE codex_jobs SET status='partial',error=?,stage='逐页识别失败',updated_at=? WHERE upload_id=?",
-                           (str(error)[:1000], now(), upload_id))
+                db.execute("UPDATE codex_jobs SET status=?,error=?,stage=?,updated_at=? WHERE upload_id=?",
+                           ("queued" if self.stopping.is_set() else "partial", str(error)[:1000],
+                            "等待逐页识别" if self.stopping.is_set() else "逐页识别失败", now(), upload_id))
                 db.commit()
             return
         with database(self.db_path) as db:
-            all_rows = db.execute("SELECT * FROM drafts WHERE upload_id=? AND status!='已入库' ORDER BY ordinal", (upload_id,)).fetchall()
-            rows = [row for row in all_rows if json.loads(row["data_json"]).get("codexNeedsRegeneration", True)
-                    or not json.loads(row["data_json"]).get("codexSuggestion")]
+            all_rows = db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,)).fetchall()
+            rows = []
+            for row in all_rows:
+                data = json.loads(row["data_json"])
+                if data.get("reviewed") or row["status"] == "已入库":
+                    continue
+                needed = data.get("timeoutRetryPending") if retry else (data.get("codexNeedsRegeneration", True) or not data.get("codexSuggestion"))
+                if needed:
+                    rows.append(row)
         groups = []
         for row in rows:
             data = json.loads(row["data_json"])
             if not groups or len(groups[-1]) >= 1:
                 groups.append([])
             groups[-1].append(row)
-        done, errors = len(all_rows) - len(rows), []
+        done, errors = sum(bool(json.loads(r["data_json"]).get("answerHtml") and json.loads(r["data_json"]).get("analysisHtml")) for r in all_rows if r not in rows), []
         with database(self.db_path) as db:
             db.execute("UPDATE codex_jobs SET done_count=?,total_count=?,updated_at=? WHERE upload_id=?",
                        (done, len(all_rows), now(), upload_id))
             db.commit()
         folder = ROOT / "data" / "uploads" / upload_id
-        for group_index, group in enumerate(groups, 1):
+        concurrency = worker_count("ANSWER")
+        limit = 600 if retry else question_timeout_seconds()
+        stage_name = "后台补算超时题" if retry else "生成答案与解析"
+        finished_count = 0
+        def solve(group):
             if self.stopping.is_set():
-                break
-            progress(f"生成答案与解析 {group_index}/{len(groups)}（单题限时 {question_timeout_seconds()} 秒）")
+                raise InterruptedError("服务正在停止")
             drafts = [{"id": r["id"], **json.loads(r["data_json"])} for r in group]
             with database(self.db_path) as db:
-                for draft in drafts:
-                    current = db.execute("SELECT data_json FROM drafts WHERE id=?", (draft["id"],)).fetchone()
-                    if current:
-                        data = json.loads(current[0]); data["codexStatus"] = "处理中"
-                        db.execute("UPDATE drafts SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False), draft["id"]))
-                db.commit()
+                for row in group:
+                    current = db.execute("SELECT version,status,data_json FROM drafts WHERE id=?", (row["id"],)).fetchone()
+                    if not current or current["status"] == "已入库" or current["version"] != row["version"]:
+                        raise ValueError("审核中发生编辑，未覆盖")
+                    data = json.loads(current["data_json"])
+                    if data.get("reviewed"):
+                        raise ValueError("题目已人工审核，未覆盖")
+                    data["codexStatus"] = "后台补算中（限时10分钟）" if retry else "处理中"
+                    db.execute("UPDATE drafts SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
+            if retry:
+                return run_group(drafts, folder, bool(upload["answer_filename"]), self._track_process, timeout_seconds=limit)
+            return run_group(drafts, folder, bool(upload["answer_filename"]), self._track_process)
+
+        progress(f"{stage_name} 0/{len(groups)}（最多 {concurrency} 题并行，单题限时 {limit} 秒）")
+        for group, results, task_error in completed_tasks(groups, solve, concurrency, self.stopping):
+            finished_count += 1
             try:
-                results = run_group(drafts, folder, bool(upload["answer_filename"]), lambda p: setattr(self, "process", p))
+                if task_error is not None:
+                    raise task_error
                 by_id = {r["draftId"]: r for r in results}
                 with database(self.db_path) as db:
                     for row in group:
@@ -406,11 +466,16 @@ class Runner:
                             errors.append(f"{row['id']} 审核中发生编辑，未覆盖")
                             continue
                         data = json.loads(current["data_json"])
+                        if data.get("reviewed"):
+                            errors.append(f"{row['id']} 已人工审核，未覆盖")
+                            continue
                         result = by_id[row["id"]]
                         data["codexSuggestion"] = result
                         data["aiSuggestion"] = result
                         data["codexStatus"] = "已生成，待人工审核"
                         data["codexNeedsRegeneration"] = False
+                        data["timeoutRetryPending"] = False
+                        data["warnings"] = [w for w in data.get("warnings", []) if w != "本题自动解析未完成，不影响后续题目；请人工补全答案和解析"]
                         data["aiStatus"] = data["codexStatus"]
                         data["topic"] = result["topic"]
                         data["difficulty"] = result["difficulty"]
@@ -436,19 +501,38 @@ class Runner:
                     db.execute("UPDATE codex_jobs SET done_count=?,updated_at=? WHERE upload_id=?", (done, now(), upload_id))
                     db.commit()
             except Exception as error:
-                errors.append(str(error)[:300])
+                if not self.stopping.is_set():
+                    errors.append(f"第 {json.loads(group[0]['data_json']).get('number')} 题：{error}"[:300])
                 with database(self.db_path) as db:
                     for row in group:
-                        current = db.execute("SELECT data_json FROM drafts WHERE id=?", (row["id"],)).fetchone()
-                        if current:
-                            data = json.loads(current[0]); data["codexStatus"] = "解析待人工完成：" + str(error)[:150]
-                            data.setdefault("warnings", []).append("本题自动解析未完成，不影响后续题目；请人工补全答案和解析")
+                        current = db.execute("SELECT version,status,data_json FROM drafts WHERE id=?", (row["id"],)).fetchone()
+                        if current and current["status"] != "已入库" and current["version"] == row["version"]:
+                            data = json.loads(current["data_json"])
+                            if data.get("reviewed"):
+                                continue
+                            data["codexNeedsRegeneration"] = True
+                            timed_out = isinstance(error, QuestionTimeoutError)
+                            data["timeoutRetryPending"] = (not retry and timed_out) or (retry and self.stopping.is_set())
+                            data["timeoutRetryAttempted"] = retry
+                            data["codexStatus"] = ("排队中" if self.stopping.is_set() else "首轮超时，等待后台10分钟补算" if data["timeoutRetryPending"] else "解析待人工完成：" + str(error)[:150])
+                            if not self.stopping.is_set() and not data["timeoutRetryPending"]:
+                                data.setdefault("warnings", []).append("本题自动解析未完成，不影响后续题目；请人工补全答案和解析")
                             db.execute("UPDATE drafts SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
                     db.commit()
+            progress(f"{stage_name} {finished_count}/{len(groups)}（已保存 {done}/{len(all_rows)} 题，最多 {concurrency} 题并行）")
+        with database(self.db_path) as db:
+            latest = db.execute("SELECT status,data_json FROM drafts WHERE upload_id=?", (upload_id,)).fetchall()
+            pending = sum(bool(json.loads(r["data_json"]).get("timeoutRetryPending")) and not json.loads(r["data_json"]).get("reviewed") and r["status"] != "已入库" for r in latest)
+            if not retry and pending and not self.stopping.is_set():
+                db.execute("UPDATE codex_jobs SET status='queued',retry_round=1,results_ready=1,done_count=?,error=?,stage=?,updated_at=? WHERE upload_id=?",
+                           (done, "；".join(errors)[:1000], f"首轮已完成，{pending} 题等待后台补算（每题10分钟）", now(), upload_id))
+                return
         if not self.stopping.is_set():
             generate_optional_pdf(self.db_path, upload_id, folder)
         with database(self.db_path) as db:
-            status = "queued" if self.stopping.is_set() else "completed" if not errors else "partial"
-            db.execute("UPDATE codex_jobs SET status=?,done_count=?,error=?,stage=?,updated_at=? WHERE upload_id=?",
-                       (status, done, "；".join(errors)[:1000], "已完成" if status == "completed" else "部分完成", now(), upload_id))
+            unresolved = sum(not (json.loads(r["data_json"]).get("answerHtml") and json.loads(r["data_json"]).get("analysisHtml")) for r in latest)
+            status = "queued" if self.stopping.is_set() else "completed" if not errors and not unresolved else "partial"
+            stage = "等待后台补算" if status == "queued" and retry else "已完成" if status == "completed" else "部分完成"
+            db.execute("UPDATE codex_jobs SET status=?,results_ready=1,done_count=?,error=?,stage=?,updated_at=? WHERE upload_id=?",
+                       (status, done, "；".join(errors)[:1000], stage, now(), upload_id))
             db.commit()

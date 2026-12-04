@@ -20,7 +20,7 @@ DATA = ROOT / "data"
 DB = DATA / "quiz.sqlite3"
 CONTROL = DATA / "server-control.json"
 LOG = DATA / "server.log"
-PORT = 8000
+PORT = 8080
 BASE = f"http://127.0.0.1:{PORT}"
 
 
@@ -66,7 +66,7 @@ def start() -> int:
         if CONTROL.exists():
             print(f"服务已经在运行：{BASE}/")
             return 0
-        print("端口 8000 已有手动启动的服务。请在旧黑窗口按 Ctrl+C，或关闭旧窗口，再双击启动脚本。")
+        print("端口 8080 已有手动启动的服务。请在旧黑窗口按 Ctrl+C，或关闭旧窗口，再双击启动脚本。")
         return 1
     if not admin_exists():
         print("首次启动，请先设置管理员密码（至少 12 位）。")

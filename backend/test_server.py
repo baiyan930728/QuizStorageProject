@@ -15,6 +15,35 @@ from server import database, initialize, make_handler, password_hash
 
 
 class ServerTest(unittest.TestCase):
+    def test_upload_failure_isolated_retry_is_idempotent_and_material_can_have_reference(self):
+        from docx import Document
+        document = Document()
+        document.add_paragraph('1、计算3加4等于多少？')
+        binary = io.BytesIO()
+        document.save(binary)
+        def file(name):
+            return {'filename': name, 'contentBase64': base64.b64encode(binary.getvalue()).decode()}
+        first = {'questionFile': file('试卷甲.docx'), 'sourceLabel': 'YW',
+                 'clientRequestId': 'upload-request-file-01'}
+        status, saved = self.call('/api/uploads', 'POST', first)
+        self.assertEqual(status, 201)
+        self.assertEqual(saved['mode'], 'question_only')
+        self.assertEqual(self.call('/api/uploads', 'POST', {'questionFile': {
+            'filename': '坏文件.pdf', 'contentBase64': 'bad-base64'}})[0], 400)
+        status, second = self.call('/api/uploads', 'POST', {'questionFile': file('试卷乙.docx'),
+            'answerFile': file('试卷乙答案.docx'), 'sourceLabel': 'YW', 'createExamBatch': False,
+            'clientRequestId': 'upload-request-file-02'})
+        self.assertEqual((status, second['mode']), (201, 'paired'))
+        with patch('server.extract', side_effect=AssertionError('重复请求不应再次提取')):
+            status, reused = self.call('/api/uploads', 'POST', first)
+        self.assertEqual(status, 200)
+        self.assertEqual(reused['id'], saved['id'])
+        self.assertTrue(reused['reused'])
+        with database(self.db_path) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM uploads').fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT is_exam FROM uploads WHERE id=?', (second['id'],)).fetchone()[0], 0)
+        self.assertEqual(self.call('/api/uploads', 'POST', {**first, 'clientRequestId': '../unsafe'})[0], 400)
+
     def test_regular_pdf_uploads_share_source_without_exam_batches(self):
         import pymupdf
 
@@ -170,18 +199,27 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/batches/import", "POST", {"questions": [self.sample(1), bad]})[0], 400)
         self.assertEqual(self.call("/api/questions")[1], [])
 
-    def test_home_redirect_serves_chinese_filename(self):
+    def test_home_and_index_serve_login_even_when_authenticated(self):
         token = base64.b64encode(b"admin:admin-password-123").decode()
         req = Request(f"http://127.0.0.1:{self.server.server_port}/", headers={"Authorization": "Basic " + token})
         with urlopen(req) as response:
             self.assertEqual(response.status, 200)
-            self.assertIn("%E6%89%8B", response.url)
+            self.assertTrue(response.url.endswith("/index.html"))
             self.assertIn(b"<!doctype html>", response.read(100).lower())
+
+    def test_index_is_public_login_and_old_login_alias_still_works(self):
+        base = f"http://127.0.0.1:{self.server.server_port}"
+        for path in ('/index.html', '/%E7%99%BB%E5%BD%95.html'):
+            with urlopen(base + path) as response:
+                self.assertEqual(response.status, 200)
+                self.assertIn('登录老师后台', response.read().decode('utf-8'))
+                self.assertEqual(response.headers.get('Cache-Control'), 'no-store')
+        self.assertEqual(self.call('/api/questions', user=None)[0], 401)
 
     def test_login_csrf_and_tag_taxonomy(self):
         base = f"http://127.0.0.1:{self.server.server_port}"
         with urlopen(base + "/") as public_login:
-            self.assertIn("登录.html", unquote(public_login.url))
+            self.assertTrue(public_login.url.endswith("/index.html"))
             self.assertIn(b"<!doctype html>", public_login.read(100).lower())
         def request(path, method="GET", payload=None, cookie=None, csrf=None):
             headers = {}

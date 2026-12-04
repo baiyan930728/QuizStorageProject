@@ -1,0 +1,22 @@
+const assert=require('node:assert/strict');
+const UploadQueue=require('./upload-queue.js');
+(async()=>{
+  const queue=new UploadQueue();
+  queue.setFiles([{name:'a.pdf'},{name:'b.pdf'},{name:'c.pdf'}]);
+  const calls=[];let fail=true;
+  const send=async item=>{calls.push(item.key);if(item.key==='1'&&fail)throw Error('模拟失败');return {id:item.requestId}};
+  await queue.run(send);
+  assert.deepEqual(queue.items.map(i=>i.state),['saved','failed','saved']);
+  const key=queue.items[1].requestId;
+  fail=false;await queue.run(send);
+  assert.deepEqual(calls,['0','1','2','1']);assert.equal(queue.items[1].result.id,key);
+  assert.ok(queue.items.every(i=>i.state==='saved'));
+  await queue.run(send);assert.equal(calls.length,4);
+  queue.setFiles([{name:'d.pdf'},{name:'e.pdf'}]);fail=true;
+  await queue.run(async()=>{throw Error('断网')});
+  await queue.run(send,()=>{},'1');
+  assert.deepEqual(queue.items.map(i=>i.state),['failed','failed']);
+  fail=false;await queue.run(send,()=>{},'1');
+  assert.deepEqual(queue.items.map(i=>i.state),['failed','saved']);
+  console.log('Upload queue: failure isolation, targeted retry and request identity passed');
+})().catch(e=>{console.error(e);process.exit(1)});
