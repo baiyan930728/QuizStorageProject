@@ -4,6 +4,7 @@
 .solution-value{flex:1;min-width:0;overflow-wrap:anywhere}
 .solution-value p{margin:0 0 .7em}.solution-value p:last-child{margin-bottom:0}
 .solution-value .analysis-content{max-width:none;width:100%;line-height:1.85}
+.analysis-content svg[data-quiz-diagram]{display:block;max-width:100%;height:auto;margin:14px 0;overflow:hidden}
 .question-solution math{font-family:"Times New Roman",serif;font-size:1em;line-height:1.6}.question-solution mfrac{math-style:normal}.question-solution mfrac>*{math-depth:0;font-size:1em}.question-solution mi{font-style:italic}.question-solution mn,.question-solution mo{font-style:normal}
 .analysis-collapsed .analysis-content{display:none}
 .analysis-placeholder{color:#ac8b9b;font-size:14px;padding-top:4px}

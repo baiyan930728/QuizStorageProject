@@ -4,23 +4,28 @@
     "continuationHtml": {"type": "string"},
     "continuationBox": {"type": "array", "items": {"type": "number"}},
     "continuationFigureBox": {"type": "array", "items": {"type": "number"}},
+    "continuationSection": {"type": "string"},
+    "continuationNumber": {"type": "integer"},
     "questions": {
       "type": "array",
       "items": {
         "type": "object",
         "properties": {
           "number": {"type": "integer"},
+          "section": {"type": "string"},
+          "parentNumber": {"type": "integer"},
+          "subNumber": {"type": "integer"},
           "stemHtml": {"type": "string"},
           "box": {"type": "array", "items": {"type": "number"}},
           "figureBox": {"type": "array", "items": {"type": "number"}},
           "notes": {"type": "string"},
           "confidence": {"type": "string"}
         },
-        "required": ["number", "stemHtml", "box", "figureBox", "notes", "confidence"],
+        "required": ["number", "section", "parentNumber", "subNumber", "stemHtml", "box", "figureBox", "notes", "confidence"],
         "additionalProperties": false
       }
     }
   },
-  "required": ["continuationHtml", "continuationBox", "continuationFigureBox", "questions"],
+  "required": ["continuationHtml", "continuationBox", "continuationFigureBox", "continuationSection", "continuationNumber", "questions"],
   "additionalProperties": false
 }

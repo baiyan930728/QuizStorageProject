@@ -213,7 +213,7 @@ class ParallelProcessingTest(unittest.TestCase):
         lock = threading.Lock()
         active, peak = 0, 0
 
-        def generate(drafts, *args):
+        def generate(drafts, *args, **kwargs):
             nonlocal active, peak
             number = drafts[0]['number']
             with lock:
@@ -242,7 +242,7 @@ class ParallelProcessingTest(unittest.TestCase):
             self.assertEqual(json.loads(rows[2][0])['answerHtml'], '<p>3</p>')
             versions = [r[1] for r in rows]
             enqueue(db, self.uid, 'retry')
-        with patch('page_transcription.rebuild_upload', return_value=3), patch('codex_assist.run_group', side_effect=lambda ds, *a: [answer(ds[0])]) as model:
+        with patch('page_transcription.rebuild_upload', return_value=3), patch('codex_assist.run_group', side_effect=lambda ds, *a, **kw: [answer(ds[0])]) as model:
             Runner(self.db)._process(self.uid)
             self.assertEqual(model.call_count, 1)
             self.assertEqual(model.call_args.args[0][0]['number'], 1)
@@ -254,7 +254,7 @@ class ParallelProcessingTest(unittest.TestCase):
     def test_concurrent_admin_edit_is_not_overwritten(self):
         self.seed(transcribed=True)
 
-        def edit_then_answer(drafts, *args):
+        def edit_then_answer(drafts, *args, **kwargs):
             with database(self.db) as db:
                 row = db.execute('SELECT data_json FROM drafts').fetchone()
                 data = json.loads(row[0])
@@ -270,7 +270,7 @@ class ParallelProcessingTest(unittest.TestCase):
 
     def test_first_round_publishes_results_then_retries_timeouts_with_600_seconds(self):
         self.seed(count=2, transcribed=True)
-        def first(drafts, *args):
+        def first(drafts, *args, **kwargs):
             if drafts[0]['number'] == 1:
                 raise QuestionTimeoutError('单题解析超过 180 秒')
             return [answer(drafts[0])]

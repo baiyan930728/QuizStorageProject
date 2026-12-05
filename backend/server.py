@@ -38,6 +38,8 @@ MAX_BODY = 5 * 1024 * 1024
 SESSION_SECONDS = 7 * 24 * 3600
 from taxonomy import PRIMARY_TAGS, SECONDARY_TAGS
 from taxonomy_migration import migrate_combination
+from paper_structure import NUMBERING_FIELDS, identity_fields
+from tag_catalog import load_catalog
 
 
 def now() -> str:
@@ -104,6 +106,9 @@ def initialize(db: sqlite3.Connection) -> None:
     CREATE INDEX IF NOT EXISTS questions_batch_number ON questions(batch_id, number);
     CREATE INDEX IF NOT EXISTS questions_filter_source ON questions(source,difficulty,batch_id);
     CREATE INDEX IF NOT EXISTS questions_filter_difficulty ON questions(difficulty);
+    CREATE TABLE IF NOT EXISTS question_numbering (
+      question_id TEXT PRIMARY KEY REFERENCES questions(id), data_json TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS revisions (
       id INTEGER PRIMARY KEY AUTOINCREMENT, question_id TEXT NOT NULL REFERENCES questions(id),
       version INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL,
@@ -143,6 +148,10 @@ def initialize(db: sqlite3.Connection) -> None:
     PRAGMA user_version=3;
     """)
     initialize_codex(db)
+    from import_tag_reference import initialize as initialize_tag_reference
+    initialize_tag_reference(db)
+    if not any(row[1] == 'description' for row in db.execute('PRAGMA table_info(tags)')):
+        db.execute("ALTER TABLE tags ADD COLUMN description TEXT NOT NULL DEFAULT ''")
     if not any(row[1] == "active" for row in db.execute("PRAGMA table_info(users)")):
         db.execute("ALTER TABLE users ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
     upload_columns = {row[1] for row in db.execute("PRAGMA table_info(uploads)")}
@@ -189,7 +198,7 @@ def initialize(db: sqlite3.Connection) -> None:
 
 
 def tag_tree(db: sqlite3.Connection) -> list[dict]:
-    rows = [dict(row) for row in db.execute("SELECT id,parent_id,name,active FROM tags ORDER BY id")]
+    rows = [dict(row) for row in db.execute("SELECT id,parent_id,name,active,description FROM tags WHERE active=1 ORDER BY id")]
     return [{**tag, 'children': [child for child in rows if child['parent_id'] == tag['id']]}
             for tag in rows if tag['parent_id'] is None]
 
@@ -225,8 +234,18 @@ def import_topic_tags(db: sqlite3.Connection, question_id: str, topic: str) -> N
     assign_tags(db, question_id, primary_id, [secondary_id])
 
 
-def row_record(row: sqlite3.Row) -> dict:
-    return {"id": row["id"], "batchId": row["batch_id"], "number": row["number"],
+def save_numbering(db, record):
+    if any(k in record for k in NUMBERING_FIELDS):
+        if type(record.get('printedNumber',record['number'])) is not int or not 1<=record.get('printedNumber',record['number'])<=999:
+            raise ValueError('原卷题号无效')
+        if not isinstance(record.get('section',''),str) or len(record.get('section',''))>100 or any(type(record.get(k,0)) is not int or not 0<=record.get(k,0)<=999 for k in ('parentNumber','subNumber')):
+            raise ValueError('原卷编号层级无效')
+        data=identity_fields(record)
+        db.execute('INSERT OR REPLACE INTO question_numbering VALUES (?,?)',(record['id'],json.dumps(data,ensure_ascii=False)))
+
+
+def row_record(row: sqlite3.Row, db=None) -> dict:
+    record = {"id": row["id"], "batchId": row["batch_id"], "number": row["number"],
             "source": row["source"], "topic": row["topic"], "difficulty": row["difficulty"],
             "stemHtml": row["stem_html"], "figureHtml": row["figure_html"],
             "answerHtml": row["answer_html"], "analysisHtml": row["analysis_html"],
@@ -234,6 +253,13 @@ def row_record(row: sqlite3.Row) -> dict:
             "paperImage": row["paper_image"], "answerImage": row["answer_image"],
             "status": row["status"], "version": row["version"],
             "createdAt": row["created_at"], "updatedAt": row["updated_at"]}
+    metadata=row['numbering_json'] if 'numbering_json' in row.keys() else None
+    if metadata is None and db is not None:
+        saved=db.execute('SELECT data_json FROM question_numbering WHERE question_id=?',(row['id'],)).fetchone()
+        metadata=saved[0] if saved else None
+    if metadata:
+        record.update({k:v for k,v in json.loads(metadata).items() if k in NUMBERING_FIELDS})
+    return record
 
 
 def validate_record(item: object) -> dict:
@@ -263,7 +289,8 @@ def suggest_draft(db: sqlite3.Connection, row: sqlite3.Row, *, only_untouched: b
     image = folder / Path(draft["pageImage"]).name if draft.get("pageImage") else None
     answer_image = folder / Path(draft["answerPageImage"]).name if draft.get("answerPageImage") else None
     names = [r[0] for r in db.execute("SELECT name FROM tags WHERE parent_id IS NOT NULL AND active=1 ORDER BY id")]
-    suggestion = ai_suggest(draft, image, names, answer_image)
+    snapshot=load_catalog(db_path=Path(db.execute('PRAGMA database_list').fetchone()[2]))
+    suggestion = ai_suggest(draft, image, names, answer_image, tag_catalog=snapshot)
     data = json.loads(row["data_json"])
     data["aiSuggestion"] = suggestion
     data["aiStatus"] = "已生成，待人工审核"
@@ -319,6 +346,7 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
                   "figureHtml": draft.get("figureHtml", ""), "answerHtml": draft.get("answerHtml", ""),
                   "analysisHtml": draft.get("analysisHtml", ""), "paperImage": draft.get("pageImage", ""),
                   "answerImage": draft.get("answerPageImage", ""), "verification": "人工核对", "status": "已入库"}
+        record.update({k:draft[k] for k in NUMBERING_FIELDS if k in draft})
         validate_record(record)
         prepared.append((row, record))
     if not prepared:
@@ -332,6 +360,7 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
                     q["stemHtml"], q["figureHtml"], q["answerHtml"], q["analysisHtml"],
                     json.loads(row["data_json"]).get("handwrittenMethod", ""), "人工核对",
                     q["paperImage"], q["answerImage"], "已入库", 1, stamp, stamp))
+        save_numbering(db,q)
         import_topic_tags(db, q["id"], q["topic"])
         selected = json.loads(row["data_json"]).get("secondaryTags", [])
         if isinstance(selected, list) and selected:
@@ -344,7 +373,7 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
                     raise ValueError(f"二级标签“{name}”不属于当前一级类，请先在题库中创建或修改")
                 tag_ids.append(tag[0])
             assign_tags(db, q["id"], primary, tag_ids)
-        snapshot = row_record(db.execute("SELECT * FROM questions WHERE id=?", (q["id"],)).fetchone())
+        snapshot = row_record(db.execute("SELECT * FROM questions WHERE id=?", (q["id"],)).fetchone(),db)
         db.execute("INSERT INTO revisions(question_id,version,actor,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
                    (q["id"], 1, actor, "import", json.dumps(snapshot, ensure_ascii=False), stamp))
         db.execute("UPDATE drafts SET status='已入库',updated_at=? WHERE id=?", (stamp, row["id"]))
@@ -517,7 +546,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         term = "%" + filters["q"][0].strip()[:100].replace("%", "\\%").replace("_", "\\_") + "%"
                         conditions.append("(q.stem_html LIKE ? ESCAPE '\\' OR q.source LIKE ? ESCAPE '\\' OR q.topic LIKE ? ESCAPE '\\')")
                         values.extend((term, term, term))
-                    sql = "SELECT q.* FROM questions q" + (" WHERE " + " AND ".join(conditions) if conditions else "") + " ORDER BY q.batch_id,q.number"
+                    sql = "SELECT q.*, n.data_json AS numbering_json FROM questions q LEFT JOIN question_numbering n ON n.question_id=q.id" + (" WHERE " + " AND ".join(conditions) if conditions else "") + " ORDER BY q.batch_id,q.number"
                     records = [row_record(row) for row in db.execute(sql, values)]
                     if records:
                         tags_by_question = {}
@@ -540,7 +569,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         rows = db.execute("SELECT version,actor,action,snapshot_json,created_at FROM revisions WHERE question_id=? ORDER BY version", (qid,)).fetchall()
                         return self.respond(200, [{**dict(r), "snapshot": json.loads(r["snapshot_json"])} for r in rows])
                     row = db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone()
-                    return self.respond(200, row_record(row)) if row else self.respond(404, {"error": "题目不存在"})
+                    return self.respond(200, row_record(row,db)) if row else self.respond(404, {"error": "题目不存在"})
                 if url.path.startswith("/api/"):
                     return self.respond(404, {"error": "接口不存在"})
             return super().do_GET()
@@ -583,7 +612,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         db.execute("DELETE FROM sessions WHERE token_hash=?", (self.session["token_hash"],))
                         db.commit()
                 return self.respond(200, {"ok": True}, "quiz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
-            if path == "/api/users" or path == "/api/source-labels" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop") or path.endswith("/codex") or path.endswith("/answer-pdf") or path.endswith("/review-all"):
+            if path == "/api/users" or path == "/api/source-labels" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop") or path.endswith("/codex") or path.endswith("/answer-pdf") or path.endswith("/review-all") or path.endswith("/recheck"):
                 with database(db_path) as db:
                     actor = self.authenticate(db)
                     if not actor:
@@ -759,6 +788,35 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             if not ensure_runner():
                                 return self.respond(503, {"error": "本机 Codex 尚未登录或未启用"})
                             return self.respond(202, codex_runner.enqueue(db, upload_id))
+                        if path.startswith("/api/drafts/") and path.endswith("/recheck"):
+                            draft_id = unquote(path[len("/api/drafts/"):-len("/recheck")])
+                            body = self.body_json()
+                            runner = ensure_runner()
+                            if not runner:
+                                return self.respond(503, {"error": "Codex 当前不可用"})
+                            db.execute("BEGIN IMMEDIATE")
+                            row = db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()
+                            if not row:
+                                return self.respond(404, {"error": "题目不存在"})
+                            data = json.loads(row["data_json"])
+                            if row["status"] == "已入库" or data.get("reviewed"):
+                                raise ValueError("已审核或入库题目不会被覆盖，请先取消草稿审核")
+                            if body.get("expectedVersion") != row["version"]:
+                                return self.respond(409, {"error": "题目版本已变化，请刷新后重试"})
+                            job = db.execute("SELECT status FROM codex_jobs WHERE upload_id=?", (row["upload_id"],)).fetchone()
+                            if job and job[0] in ("queued", "running"):
+                                return self.respond(409, {"error": "本批任务正在运行，请待本轮结束后单题复核"})
+                            data.update(timeoutRetryPending=True, codexNeedsRegeneration=True,
+                                        singleRetryReason="管理员要求单题复核", codexStatus="等待后台单题复核（10分钟）")
+                            db.execute("UPDATE drafts SET data_json=?,version=version+1,updated_at=? WHERE id=?",
+                                       (json.dumps(data,ensure_ascii=False),now(),draft_id))
+                            db.execute("""INSERT INTO codex_jobs(upload_id,status,stage,created_at,updated_at,retry_round,results_ready)
+                                VALUES (?,'queued','后台单题复核排队中',?,?,1,1) ON CONFLICT(upload_id) DO UPDATE SET
+                                status='queued',stage='后台单题复核排队中',retry_round=1,results_ready=1,error='',updated_at=excluded.updated_at""",
+                                (row["upload_id"],now(),now()))
+                            db.commit()
+                            runner.wakeup.set()
+                            return self.respond(202, {"queued": True, "draftId": draft_id, "timeoutSeconds": 600})
                         if path.startswith("/api/drafts/") and path.endswith("/crop"):
                             from PIL import Image
                             draft_id = unquote(path[len("/api/drafts/"):-len("/crop")])
@@ -820,14 +878,24 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         body = self.body_json()
                         if path == "/api/tags":
                             name, parent_id = body.get("name"), body.get("parentId")
-                            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60 or not isinstance(parent_id, int):
+                            description=body.get('description','')
+                            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 60 or type(parent_id) is not int or re.search(r'[\x00-\x1f\x7f]',name):
                                 raise ValueError("需要二级标签名称和所属一级类")
+                            if not isinstance(description,str) or len(description.strip())>300:
+                                raise ValueError('识别说明最多300字')
+                            db.execute('BEGIN IMMEDIATE')
                             parent = db.execute("SELECT 1 FROM tags WHERE id=? AND parent_id IS NULL AND active=1", (parent_id,)).fetchone()
                             if not parent:
                                 raise ValueError("一级类不存在")
-                            db.execute("INSERT INTO tags(parent_id,name,created_at) VALUES (?,?,?)", (parent_id, name.strip(), now()))
+                            existing=db.execute('SELECT id,name,description,active FROM tags WHERE parent_id=? AND name=?',(parent_id,name.strip())).fetchone()
+                            if existing:
+                                if not existing['active']:
+                                    raise ValueError('同名标签已停用，请联系管理员处理')
+                                return self.respond(200,{'id':existing['id'],'parentId':parent_id,'name':existing['name'],'description':existing['description'],'created':False})
+                            db.execute("INSERT INTO tags(parent_id,name,created_at,description) VALUES (?,?,?,?)", (parent_id, name.strip(), now(),description.strip()))
+                            tag_id=db.execute('SELECT last_insert_rowid()').fetchone()[0]
                             db.commit()
-                            return self.respond(201, {"id": db.execute("SELECT last_insert_rowid()").fetchone()[0], "parentId": parent_id, "name": name.strip()})
+                            return self.respond(201, {"id":tag_id, "parentId": parent_id, "name": name.strip(),'description':description.strip(),'created':True})
                         qid = unquote(path[len("/api/questions/"):-5])
                         primary, secondary = body.get("primaryId"), body.get("secondaryIds", [])
                         if not isinstance(primary, int) or not isinstance(secondary, list) or any(not isinstance(x, int) for x in secondary):
@@ -841,7 +909,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         assign_tags(db, qid, primary, secondary)
                         stamp = now()
                         db.execute("UPDATE questions SET version=?,updated_at=? WHERE id=?", (old["version"]+1, stamp, qid))
-                        updated = row_record(db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone())
+                        updated = row_record(db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone(),db)
                         updated["tags"] = [dict(r) for r in db.execute("SELECT tag_id,is_primary FROM question_tags WHERE question_id=?", (qid,))]
                         db.execute("INSERT INTO revisions(question_id,version,actor,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)", (qid,updated["version"],actor["username"],"tags",json.dumps(updated,ensure_ascii=False),stamp))
                         db.commit()
@@ -882,7 +950,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                     q["stemHtml"], q.get("figureHtml", ""), q["answerHtml"], q["analysisHtml"],
                                     q.get("handwrittenMethod", ""), q.get("verification", ""),
                                     q.get("paperImage", ""), q.get("answerImage", ""), "已入库", 1, stamp, stamp))
-                        snapshot = row_record(db.execute("SELECT * FROM questions WHERE id=?", (q["id"],)).fetchone())
+                        save_numbering(db,q)
+                        snapshot = row_record(db.execute("SELECT * FROM questions WHERE id=?", (q["id"],)).fetchone(),db)
                         import_topic_tags(db, q["id"], q["topic"])
                         db.execute("INSERT INTO revisions(question_id,version,actor,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
                                    (q["id"], 1, actor["username"], "import", json.dumps(snapshot, ensure_ascii=False), stamp))
@@ -997,7 +1066,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     stamp = now()
                     db.execute(f"UPDATE questions SET {sets}, version=?, updated_at=? WHERE id=?",
                                (*changes.values(), old["version"] + 1, stamp, qid))
-                    new = row_record(db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone())
+                    new = row_record(db.execute("SELECT * FROM questions WHERE id=?", (qid,)).fetchone(),db)
                     db.execute("INSERT INTO revisions(question_id,version,actor,action,snapshot_json,created_at) VALUES (?,?,?,?,?,?)",
                                (qid, new["version"], actor["username"], "edit", json.dumps(new, ensure_ascii=False), stamp))
                     db.commit()

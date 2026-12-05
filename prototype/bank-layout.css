@@ -57,6 +57,13 @@ body:has(.bank-sidebar) {display:flex;min-height:100vh;background:#f8f7f1;color:
 .bank-main .bank-type-directory .tag-button{font-size:12px;margin:2px;padding:3px 7px}
 .bank-type-directory .toolbar{display:grid;grid-template-columns:1fr;gap:8px}
 .bank-type-directory .toolbar input,.bank-type-directory .toolbar select{min-width:0;width:100%}
+.bank-main #openTagCreator{width:100%;margin-top:16px;padding:9px 10px;font-size:14px;background:#31584b;color:#fff}
+#tagCreator{width:min(480px,calc(100vw - 40px));padding:22px;color:#173c50}
+#tagCreator::backdrop{background:#142c2866}
+#tagCreator textarea{min-height:90px;resize:vertical}
+#tagCreator .tag-dialog-actions{display:flex;gap:10px;justify-content:flex-end}
+#tagCreator #tagMessage{color:#9b3651;min-height:1.5em}
+#tagNotice{font-size:12px;overflow-wrap:anywhere}
 @media(max-width:1050px){.bank-content-layout{grid-template-columns:210px minmax(0,1fr);gap:12px}}
 @media(max-width:700px){.bank-content-layout{display:block}.bank-main .bank-type-directory{position:static}.bank-type-directory .tag-group{display:inline-block;vertical-align:top;margin-right:6px}}
 @media(max-width:850px){.bank-sidebar{width:64px;flex-basis:64px;padding:12px 5px}.bank-brand{padding:8px}.bank-brand span:last-child,.side-label{display:none}.side-link{font-size:0;padding:12px 7px}.side-link::first-letter{font-size:18px}.bank-main{width:calc(100% - 64px);padding:0 14px 30px!important}}

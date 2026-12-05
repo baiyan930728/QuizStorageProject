@@ -5,7 +5,7 @@ window.applyQuestionTypography = function (root) {
     const nodes = [];
     while (walker.nextNode()) {
       const node = walker.currentNode;
-      if (/[A-Za-z]/.test(node.nodeValue) && !node.parentElement.closest('math, .latin-letter, .choice-label')) nodes.push(node);
+      if (/[A-Za-z]/.test(node.nodeValue) && !node.parentElement.closest('math, svg, .latin-letter, .choice-label')) nodes.push(node);
     }
     for (const node of nodes) {
       const value = node.nodeValue;

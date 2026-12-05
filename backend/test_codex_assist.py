@@ -96,7 +96,7 @@ class CodexAssistTest(unittest.TestCase):
                       "topic": "计算", "difficulty": "易", "secondaryTags": [],
                       "handwrittenMethod": "", "methodUsed": "independent", "methodDecision": "独立计算",
                       "notes": "", "confidence": "high", "checkExpression": "3+4", "checkResult": "7", "symbolicCheck": True}
-            def generate(drafts, *args):
+            def generate(drafts, *args, **kwargs):
                 if drafts[0]["number"] == 1:
                     raise RuntimeError("单题解析超时")
                 return [result]

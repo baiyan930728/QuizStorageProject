@@ -10,6 +10,51 @@
           "stemHtml": {"type": "string"},
           "answerHtml": {"type": "string"},
           "analysisHtml": {"type": "string"},
+          "alternativeHtml": {"type": "string", "maxLength": 4000},
+          "alternativeCheckExpression": {"type": "string"},
+          "alternativeCheckResult": {"type": "string"},
+          "analysisDiagram": {
+            "anyOf": [
+              {"type": "null"},
+              {
+                "type": "object",
+                "properties": {
+                  "caption": {"type": "string", "maxLength": 120},
+                  "basis": {"type": "string", "minLength": 1, "maxLength": 400},
+                  "points": {"type": "array", "minItems": 2, "maxItems": 24, "items": {
+                    "type": "object", "properties": {
+                      "id": {"type": "string"}, "x": {"type": "number", "minimum": 20, "maximum": 580},
+                      "y": {"type": "number", "minimum": 20, "maximum": 330}, "label": {"type": "string", "maxLength": 30}
+                    }, "required": ["id", "x", "y", "label"], "additionalProperties": false
+                  }},
+                  "lines": {"type": "array", "maxItems": 40, "items": {
+                    "type": "object", "properties": {
+                      "from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string", "maxLength": 40},
+                      "dashed": {"type": "boolean"}, "arrow": {"type": "boolean"}
+                    }, "required": ["from", "to", "label", "dashed", "arrow"], "additionalProperties": false
+                  }},
+                  "polygons": {"type": "array", "maxItems": 12, "items": {
+                    "type": "object", "properties": {
+                      "points": {"type": "array", "minItems": 3, "maxItems": 16, "items": {"type": "string"}},
+                      "shade": {"type": "boolean"}
+                    }, "required": ["points", "shade"], "additionalProperties": false
+                  }},
+                  "circles": {"type": "array", "maxItems": 8, "items": {
+                    "type": "object", "properties": {"center": {"type": "string"}, "through": {"type": "string"}},
+                    "required": ["center", "through"], "additionalProperties": false
+                  }},
+                  "constraints": {"type": "array", "maxItems": 20, "items": {
+                    "type": "object", "properties": {
+                      "type": {"type": "string", "enum": ["collinear", "midpoint", "parallel", "perpendicular", "equalLength"]},
+                      "points": {"type": "array", "minItems": 3, "maxItems": 4, "items": {"type": "string"}}
+                    }, "required": ["type", "points"], "additionalProperties": false
+                  }}
+                },
+                "required": ["caption", "basis", "points", "lines", "polygons", "circles", "constraints"],
+                "additionalProperties": false
+              }
+            ]
+          },
           "topic": {"type": "string"},
           "difficulty": {"type": "string"},
           "secondaryTags": {"type": "array", "items": {"type": "string"}},
@@ -21,7 +66,7 @@
           "checkExpression": {"type": "string"},
           "checkResult": {"type": "string"}
         },
-        "required": ["draftId", "stemHtml", "answerHtml", "analysisHtml", "topic", "difficulty", "secondaryTags", "handwrittenMethod", "methodUsed", "methodDecision", "notes", "confidence", "checkExpression", "checkResult"],
+        "required": ["draftId", "stemHtml", "answerHtml", "analysisHtml", "alternativeHtml", "alternativeCheckExpression", "alternativeCheckResult", "analysisDiagram", "topic", "difficulty", "secondaryTags", "handwrittenMethod", "methodUsed", "methodDecision", "notes", "confidence", "checkExpression", "checkResult"],
         "additionalProperties": false
       }
     }

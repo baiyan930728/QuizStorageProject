@@ -15,6 +15,60 @@ from server import database, initialize, make_handler, password_hash
 
 
 class ServerTest(unittest.TestCase):
+    def test_solution_diagram_persists_through_publish_edit_history_and_pdf(self):
+        from docx import Document
+        from analysis_diagrams import render_diagram
+        from answer_pdf import build_html
+        document=Document();document.add_paragraph('1、甲比乙多几个苹果？')
+        binary=io.BytesIO();document.save(binary)
+        status,upload=self.call('/api/uploads','POST',{'sourceLabel':'YW','questionFile':{
+            'filename':'解析配图.docx','contentBase64':base64.b64encode(binary.getvalue()).decode()}})
+        self.assertEqual(status,201)
+        draft=self.call('/api/uploads/'+upload['id']+'/drafts')[1][0]
+        drawing=render_diagram(dict(caption='数量关系',basis='用两条线段比较数量。',
+            points=[dict(id='p1',x=60,y=100,label='甲'),dict(id='p2',x=300,y=100,label=''),
+                    dict(id='p3',x=60,y=180,label='乙'),dict(id='p4',x=200,y=180,label='')],
+            lines=[{'from':'p1','to':'p2','label':'12个','arrow':False,'dashed':False},
+                   {'from':'p3','to':'p4','label':'5个','arrow':False,'dashed':False}],
+            polygons=[],circles=[],constraints=[]))
+        analysis='<p>基础解法：比较两个数量。</p>'+drawing
+        self.assertEqual(self.call('/api/drafts/'+draft['id'],'PATCH',{
+            'expectedVersion':draft['version'],'source':'YW','topic':'应用题','difficulty':'易',
+            'answerHtml':'<math><mn>7</mn></math>','analysisHtml':analysis,'reviewed':True})[0],200)
+        self.assertEqual(self.call('/api/drafts/'+draft['id']+'/publish','POST')[0],200)
+        saved=self.call('/api/questions/'+draft['id'],user='teacher')[1]
+        self.assertEqual(saved['analysisHtml'],analysis)
+        updated=self.call('/api/questions/'+draft['id'],'PATCH',{
+            'expectedVersion':saved['version'],'analysisHtml':analysis+'<p>补充说明。</p>'})[1]
+        history=self.call('/api/questions/'+draft['id']+'/history')[1]
+        self.assertTrue(any('data-quiz-diagram' in json.dumps(row) for row in history))
+        with tempfile.TemporaryDirectory() as folder:
+            output=build_html('测试','YW',[updated],Path(folder))
+        self.assertIn('data-quiz-diagram="1"',output)
+        self.assertIn('补充说明',output)
+
+    def test_single_question_recheck_is_async_admin_only_and_keeps_answers(self):
+        from docx import Document
+        from unittest.mock import Mock
+        document=Document();document.add_paragraph('1、计算3加4等于多少？')
+        binary=io.BytesIO();document.save(binary)
+        uid=self.call('/api/uploads','POST',{'questionFile':{'filename':'复核.docx','contentBase64':base64.b64encode(binary.getvalue()).decode()}})[1]['id']
+        draft=self.call(f'/api/uploads/{uid}/drafts')[1][0]
+        path=f'/api/drafts/{draft["id"]}/recheck'
+        self.assertEqual(self.call(path,'POST',{'expectedVersion':draft['version']},user='teacher')[0],403)
+        runner=Mock()
+        self.server.RequestHandlerClass=make_handler(self.db_path,codex_runner=runner)
+        status,queued=self.call(path,'POST',{'expectedVersion':draft['version']})
+        self.assertEqual(status,202)
+        self.assertEqual(queued['timeoutSeconds'],600)
+        with database(self.db_path) as db:
+            job=db.execute('SELECT * FROM codex_jobs WHERE upload_id=?',(uid,)).fetchone()
+            self.assertEqual((job['status'],job['retry_round'],job['results_ready']),('queued',1,1))
+            saved=json.loads(db.execute('SELECT data_json FROM drafts WHERE id=?',(draft['id'],)).fetchone()[0])
+            self.assertTrue(saved['timeoutRetryPending'])
+            self.assertEqual(saved['stemHtml'],draft['stemHtml'])
+        self.assertEqual(self.call(path,'POST',{'expectedVersion':draft['version']})[0],409)
+
     def test_upload_failure_isolated_retry_is_idempotent_and_material_can_have_reference(self):
         from docx import Document
         document = Document()
@@ -179,6 +233,35 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/questions/YW-2-1", "PATCH", {"expectedVersion": 1, "answerHtml": "旧写入"})[0], 409)
         history = self.call("/api/questions/YW-2-1/history")[1]
         self.assertEqual([(h["version"], h["action"]) for h in history], [(1, "import"), (2, "edit")])
+
+    def test_printed_identity_survives_import_list_detail_and_history(self):
+        first=self.sample(1)
+        second={**self.sample(16),'printedNumber':1,'section':'二、计算题','parentNumber':0,'subNumber':1}
+        status,result=self.call('/api/batches/import','POST',{'questions':[first,second]})
+        self.assertEqual((status,result['inserted']),(200,2))
+        listed=self.call('/api/questions?batch_id=YW-2')[1]
+        self.assertEqual([q['number'] for q in listed],[1,16])
+        self.assertEqual(listed[1]['printedLabel'],'二、计算题 · （1）')
+        detail=self.call('/api/questions/YW-2-16')[1]
+        self.assertEqual(detail['paperKey'],listed[1]['paperKey'])
+        self.call('/api/questions/YW-2-16','PATCH',{'expectedVersion':1,'answerHtml':'新答案'})
+        history=self.call('/api/questions/YW-2-16/history')[1]
+        self.assertTrue(all(h['snapshot']['printedLabel']==listed[1]['printedLabel'] for h in history))
+
+    def test_administrator_creates_persistent_secondary_label_with_description(self):
+        parent=next(g for g in self.call('/api/tags')[1] if g['name']=='行程')
+        body={'parentId':parent['id'],'name':' 自建行程类型 ','description':'通过多次相遇的路程关系判断。'}
+        self.assertEqual(self.call('/api/tags','POST',body,user='teacher')[0],403)
+        self.assertEqual(self.call('/api/tags','POST',{**body,'parentId':True})[0],400)
+        status,saved=self.call('/api/tags','POST',body)
+        self.assertEqual((status,saved['created'],saved['name']),(201,True,'自建行程类型'))
+        duplicate=self.call('/api/tags','POST',body)
+        self.assertEqual((duplicate[0],duplicate[1]['id'],duplicate[1]['created']),(200,saved['id'],False))
+        self.assertEqual(self.call('/api/tags','POST',{**body,'parentId':saved['id']})[0],400)
+        self.assertEqual(self.call('/api/tags','POST',{**body,'description':'字'*301})[0],400)
+        with database(self.db_path) as db:initialize(db)
+        reloaded=next(g for g in self.call('/api/tags')[1] if g['id']==parent['id'])
+        self.assertEqual([t['description'] for t in reloaded['children'] if t['id']==saved['id']],[body['description']])
 
     def test_question_filters_use_assigned_tags(self):
         self.call("/api/batches/import", "POST", {"questions": [self.sample(1), self.sample(2)]})
