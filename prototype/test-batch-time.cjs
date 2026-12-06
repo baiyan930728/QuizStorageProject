@@ -1,0 +1,11 @@
+const assert=require('node:assert/strict');
+const format=require('./batch-time.js');
+assert.equal(format(null),'耗时：暂无记录');
+assert.equal(format({startedAt:null}),'耗时：等待开始');
+assert.equal(format({startedAt:'start',elapsedSeconds:0}),'已用时间：0秒');
+assert.equal(format({startedAt:'start',finishedAt:'end',elapsedSeconds:125.9}),'本次耗时：2分5秒');
+assert.equal(format({startedAt:'start',finishedAt:'end',elapsedSeconds:3600}),'本次耗时：1小时0分0秒');
+assert.match(format({startedAt:'start',elapsedSeconds:90,estimated:true}),/约1分30秒（中断估计）/);
+assert.equal(format({startedAt:'start',elapsedSeconds:-1}),'耗时：暂无记录');
+assert.equal(format({startedAt:'start',elapsedSeconds:'invalid'}),'耗时：暂无记录');
+console.log('Batch time: waiting, live, finished and estimated displays passed');

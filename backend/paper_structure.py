@@ -2,7 +2,8 @@
 import hashlib
 import re
 
-NUMBERING_FIELDS = ('section', 'printedNumber', 'parentNumber', 'subNumber', 'printedLabel', 'paperKey')
+NUMBERING_FIELDS = ('section', 'printedNumber', 'parentNumber', 'subNumber', 'printedLabel', 'paperKey',
+                    'unnumbered', 'unnumberedKey')
 SECTION = re.compile(r'^\s*([一二三四五六七八九十百\d]+)[、.．]\s*([^（(\n]{1,30})')
 
 
@@ -17,6 +18,8 @@ def section_key(value):
 
 
 def paper_key(item):
+    if item.get('unnumbered'):
+        return 'unnumbered:' + item['unnumberedKey']
     n = item.get('printedNumber', item.get('number'))
     section = section_key(item.get('section', ''))
     parent = item.get('parentNumber', 0)
@@ -28,7 +31,8 @@ def printed_label(item):
     n = item.get('printedNumber', item.get('number'))
     section = item.get('section', '')
     parent, sub = item.get('parentNumber', 0), item.get('subNumber', 0)
-    label = f'第{parent}题（{sub}）' if parent and sub else f'（{sub}）' if sub else f'第{n}题'
+    label = ('无印刷题号' if item.get('unnumbered') else
+             f'第{parent}题（{sub}）' if parent and sub else f'（{sub}）' if sub else f'第{n}题')
     return (section + ' · ' if section else '') + label
 
 
@@ -47,6 +51,14 @@ def early_id(item):
     return 'early-' + hashlib.sha256(paper_key(item).encode()).hexdigest()[:20]
 
 
+def unnumbered_fields(item, page=0):
+    """Stable positional identity, separate from printed IDs and continuations."""
+    content = re.sub(r'\s+', '', item.get('stemHtml', ''))
+    content += ':' + ','.join(f'{value:.6f}' for value in item['box'])
+    return {'unnumbered': True, 'printedNumber': 0,
+            'unnumberedKey': f'page{page}:' + hashlib.sha256(content.encode()).hexdigest()[:20]}
+
+
 def finalize(items):
     seen, groups = set(), {}
     for item in items:
@@ -55,19 +67,22 @@ def finalize(items):
         if key in seen:
             raise ValueError(item['printedLabel'] + '重复，需人工确认')
         seen.add(key)
+        if item.get('unnumbered'):
+            continue  # Synthetic IDs must never create/fill gaps in printed IDs.
         group = (section_key(item['section']), item['parentNumber'], bool(item['subNumber']))
         groups.setdefault(group, set()).add(item['subNumber'] or item['printedNumber'])
     for group, numbers in groups.items():
         missing = sorted(set(range(min(numbers), max(numbers)+1))-numbers)
         if missing:
             raise ValueError('逐页识别缺少题号：' + '、'.join(map(str,missing[:20])) + '；未覆盖原草稿')
-    main = [d['printedNumber'] for d in items if not d['subNumber']]
+    main = [d['printedNumber'] for d in items if not d['subNumber'] and not d.get('unnumbered')]
     if main and len(set(main))==len(main) and main==sorted(main):
         missing=sorted(set(range(min(main),max(main)+1))-set(main))
         if missing:
             raise ValueError('逐页识别缺少题号：'+'、'.join(map(str,missing[:20]))+'；未覆盖原草稿')
     # Keep existing normal-paper numbers; mixed main/sub numbers use reading order.
-    renumber = len({d['number'] for d in items}) != len(items) or any(d['subNumber'] for d in items)
+    renumber = (len({d['number'] for d in items}) != len(items)
+                or any(d['subNumber'] or d.get('unnumbered') for d in items))
     if renumber:
         for ordinal, item in enumerate(items,1):
             item['number'] = ordinal

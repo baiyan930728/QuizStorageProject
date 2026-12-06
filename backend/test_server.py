@@ -15,6 +15,100 @@ from server import database, initialize, make_handler, password_hash
 
 
 class ServerTest(unittest.TestCase):
+    def test_batch_timing_is_exposed_without_using_upload_age(self):
+        from job_timing import begin, end
+        with patch('server.ROOT',Path(self.tmp.name)):
+            uid,_=self.deletion_upload()
+            self.assertIsNone(next(u for u in self.call('/api/uploads')[1] if u['id']==uid)['timing'])
+            with database(self.db_path) as db:
+                db.execute("INSERT INTO codex_jobs(upload_id,status,created_at,updated_at) VALUES (?,'completed','old','old')",(uid,))
+                begin(db,uid,'2026-12-06T00:00:00+00:00')
+                end(db,uid,'2026-12-06T00:02:05+00:00')
+            listed=next(u for u in self.call('/api/uploads')[1] if u['id']==uid)
+            self.assertEqual(listed['timing']['elapsedSeconds'],125)
+            job=self.call(f'/api/uploads/{uid}/codex-job')[1]
+            self.assertEqual(job['timing'],listed['timing'])
+
+    def deletion_upload(self):
+        from docx import Document
+        document = Document(); document.add_paragraph('1、计算3加4等于多少？')
+        binary = io.BytesIO(); document.save(binary)
+        body = {'questionFile': {'filename': '删除测试.docx',
+                'contentBase64': base64.b64encode(binary.getvalue()).decode()},
+                'clientRequestId': 'soft-delete-request-001'}
+        uploaded = self.call('/api/uploads', 'POST', body)[1]
+        return uploaded['id'], body
+
+    def test_upload_soft_delete_hides_related_records_and_keeps_data_and_files(self):
+        with patch('server.ROOT', Path(self.tmp.name)):
+            uid, body = self.deletion_upload()
+            other = self.call('/api/uploads','POST',{**body,'clientRequestId':'soft-delete-request-002'})[1]['id']
+            draft = self.call(f'/api/uploads/{uid}/drafts')[1][0]
+            self.call('/api/drafts/'+draft['id'], 'PATCH', {
+                'expectedVersion': draft['version'], 'reviewed': True,
+                'answerHtml': '<p>7</p>', 'analysisHtml': '<p>3加4得7。</p>'})
+            self.assertEqual(self.call('/api/uploads/'+uid+'/publish','POST')[0],200)
+            original = Path(self.tmp.name)/'data/uploads'/uid/'original.docx'
+            before = original.read_bytes()
+            with database(self.db_path) as db:
+                counts = {t:db.execute('SELECT count(*) FROM '+t).fetchone()[0]
+                          for t in ('uploads','batches','drafts','questions','revisions','tags')}
+            self.assertEqual(self.call('/api/uploads/'+uid,'DELETE',user=None)[0],401)
+            self.assertEqual(self.call('/api/uploads/'+uid,'DELETE',user='teacher')[0],403)
+            self.assertEqual(self.call('/api/uploads/'+uid,'DELETE')[0],200)
+            self.assertTrue(self.call('/api/uploads/'+uid,'DELETE')[1]['alreadyDeleted'])
+            self.assertNotIn(uid,[r['id'] for r in self.call('/api/uploads')[1]])
+            self.assertIn(other,[r['id'] for r in self.call('/api/uploads')[1]])
+            self.assertNotIn(uid,[r['id'] for r in self.call('/api/batches')[1]])
+            self.assertEqual(self.call('/api/questions?batch_id='+uid)[1],[])
+            for path in (f'/api/uploads/{uid}/drafts',f'/api/uploads/{uid}/codex-job',
+                         f'/api/uploads/{uid}/files/original.docx',f'/api/drafts/{draft["id"]}',
+                         f'/api/questions/{draft["id"]}',f'/api/questions/{draft["id"]}/history'):
+                self.assertEqual(self.call(path)[0],404,path)
+            self.assertEqual(self.call('/api/uploads/'+uid+'/codex','POST')[0],404)
+            self.assertEqual(self.call('/api/uploads/'+uid,'PATCH',{'batchName':'hidden'})[0],404)
+            self.assertEqual(self.call('/api/drafts/'+draft['id'],'PATCH',{'expectedVersion':2})[0],404)
+            self.assertEqual(self.call('/api/uploads','POST',body)[0],409)
+            self.assertEqual(original.read_bytes(),before)
+            with database(self.db_path) as db:
+                initialize(db)
+                for table,count in counts.items():
+                    self.assertEqual(db.execute('SELECT count(*) FROM '+table).fetchone()[0],count,table)
+                tombstone=db.execute('SELECT * FROM upload_deletions WHERE upload_id=?',(uid,)).fetchone()
+                self.assertEqual(tombstone['deleted_by'],'admin')
+                # Removing only the tombstone restores the preserved records.
+                db.execute('DELETE FROM upload_deletions WHERE upload_id=?',(uid,))
+            self.assertIn(uid,[r['id'] for r in self.call('/api/uploads')[1]])
+            self.assertEqual(self.call('/api/questions?batch_id='+uid)[1][0]['id'],draft['id'])
+
+    def test_busy_upload_cannot_be_hidden(self):
+        with patch('server.ROOT',Path(self.tmp.name)):
+            uid,_=self.deletion_upload()
+            with database(self.db_path) as db:
+                db.execute("INSERT INTO codex_jobs(upload_id,status,created_at,updated_at) VALUES (?,'queued','now','now')",(uid,))
+            self.assertEqual(self.call('/api/uploads/'+uid,'DELETE')[0],409)
+            with database(self.db_path) as db:
+                db.execute("UPDATE codex_jobs SET status='running' WHERE upload_id=?",(uid,))
+            self.assertEqual(self.call('/api/uploads/'+uid,'DELETE')[0],409)
+            self.assertIn(uid,[r['id'] for r in self.call('/api/uploads')[1]])
+            self.assertEqual(self.call('/api/uploads/'+'0'*32,'DELETE')[0],404)
+
+    def test_session_delete_requires_csrf(self):
+        with patch('server.ROOT',Path(self.tmp.name)):
+            uid,_=self.deletion_upload()
+            base=f'http://127.0.0.1:{self.server.server_port}'
+            login=Request(base+'/api/login',data=json.dumps({'username':'admin','password':'admin-password-123'}).encode(),
+                          headers={'Content-Type':'application/json'},method='POST')
+            with urlopen(login) as response:
+                cookie=response.headers['Set-Cookie'].split(';',1)[0]
+            with self.assertRaises(HTTPError) as error:
+                urlopen(Request(base+'/api/uploads/'+uid,method='DELETE',headers={'Cookie':cookie}))
+            self.assertEqual(error.exception.code,403)
+            with urlopen(Request(base+'/api/me',headers={'Cookie':cookie})) as response:
+                csrf=json.load(response)['csrfToken']
+            with urlopen(Request(base+'/api/uploads/'+uid,method='DELETE',headers={'Cookie':cookie,'X-CSRF-Token':csrf})) as response:
+                self.assertTrue(json.load(response)['deleted'])
+
     def test_solution_diagram_persists_through_publish_edit_history_and_pdf(self):
         from docx import Document
         from analysis_diagrams import render_diagram

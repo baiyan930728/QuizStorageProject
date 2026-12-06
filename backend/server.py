@@ -40,6 +40,7 @@ from taxonomy import PRIMARY_TAGS, SECONDARY_TAGS
 from taxonomy_migration import migrate_combination
 from paper_structure import NUMBERING_FIELDS, identity_fields
 from tag_catalog import load_catalog
+from upload_visibility import deleted, hidden_resource
 
 
 def now() -> str:
@@ -145,6 +146,10 @@ def initialize(db: sqlite3.Connection) -> None:
       data_json TEXT NOT NULL, updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS drafts_upload ON drafts(upload_id,ordinal);
+    CREATE TABLE IF NOT EXISTS upload_deletions (
+      upload_id TEXT PRIMARY KEY REFERENCES uploads(id),
+      deleted_at TEXT NOT NULL, deleted_by TEXT NOT NULL
+    );
     PRAGMA user_version=3;
     """)
     initialize_codex(db)
@@ -491,6 +496,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     self.send_header("Location", "/index.html")
                     self.end_headers()
                     return
+                if hidden_resource(db, url.path):
+                    return self.respond(404, {"error": "记录不存在或已删除"})
                 if url.path == "/api/me":
                     return self.respond(200, {"username": actor["username"], "role": actor["role"], "csrfToken": self.session["csrf_token"] if self.session else None})
                 if url.path == "/api/capabilities":
@@ -501,9 +508,12 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         return self.respond(403, {"error": "需要管理员权限"})
                     return self.respond(200, [dict(r) for r in db.execute("SELECT username,role,active FROM users ORDER BY role,username")])
                 if url.path == "/api/uploads":
-                    return self.respond(200, [dict(r) for r in db.execute(
+                    from job_timing import all_records
+                    timings = all_records(db)
+                    return self.respond(200, [{**dict(r), 'timing': timings.get(r['id'])} for r in db.execute(
                         "SELECT u.*,j.status AS codex_status,j.stage AS codex_stage,j.done_count AS codex_done,j.total_count AS codex_total,j.error AS codex_error,j.results_ready AS codex_results_ready,j.retry_round AS codex_retry_round "
-                        "FROM uploads u LEFT JOIN codex_jobs j ON j.upload_id=u.id ORDER BY u.created_at DESC")])
+                        "FROM uploads u LEFT JOIN codex_jobs j ON j.upload_id=u.id WHERE NOT EXISTS "
+                        "(SELECT 1 FROM upload_deletions d WHERE d.upload_id=u.id) ORDER BY u.created_at DESC")])
                 if url.path.startswith("/api/uploads/"):
                     parts = url.path.split("/")
                     upload_id = parts[3] if len(parts) > 3 else ""
@@ -527,7 +537,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     return self.respond(200, [r[0] for r in db.execute("SELECT name FROM source_labels ORDER BY name")])
                 if url.path == "/api/questions":
                     filters = parse_qs(url.query)
-                    conditions, values = [], []
+                    conditions, values = ["NOT EXISTS (SELECT 1 FROM upload_deletions d WHERE d.upload_id=q.batch_id)"], []
                     for key, column in (("batch_id", "q.batch_id"), ("source", "q.source"), ("difficulty", "q.difficulty")):
                         if filters.get(key, [""])[0]:
                             conditions.append(f"{column}=?")
@@ -556,7 +566,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             record["tagIds"] = tags_by_question.get(record["id"], [])
                     return self.respond(200, records)
                 if url.path == "/api/batches":
-                    return self.respond(200, [dict(r) for r in db.execute("SELECT * FROM batches WHERE is_exam=1 ORDER BY created_at DESC")])
+                    return self.respond(200, [dict(r) for r in db.execute("SELECT * FROM batches WHERE is_exam=1 AND NOT EXISTS (SELECT 1 FROM upload_deletions d WHERE d.upload_id=batches.id) ORDER BY created_at DESC")])
                 if url.path.startswith("/api/questions/"):
                     rest = url.path[len("/api/questions/"):]
                     if rest.endswith("/tags"):
@@ -573,6 +583,30 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                 if url.path.startswith("/api/"):
                     return self.respond(404, {"error": "接口不存在"})
             return super().do_GET()
+
+        def do_DELETE(self):
+            path = urlparse(self.path).path
+            match = re.fullmatch(r'/api/uploads/([0-9a-f]{32})', path)
+            if not match:
+                return self.respond(404, {"error": "上传记录不存在"})
+            upload_id = match[1]
+            with database(db_path) as db:
+                actor = self.authenticate(db)
+                if not actor:
+                    return self.respond(401, {"error": "请先登录"})
+                if actor['role'] != 'admin' or not self.csrf_ok():
+                    return self.respond(403, {"error": "需要管理员权限及有效登录"})
+                db.execute('BEGIN IMMEDIATE')
+                if not db.execute('SELECT 1 FROM uploads WHERE id=?', (upload_id,)).fetchone():
+                    return self.respond(404, {"error": "上传记录不存在"})
+                if deleted(db, upload_id):
+                    return self.respond(200, {"id": upload_id, "deleted": True, "alreadyDeleted": True})
+                job = db.execute('SELECT status FROM codex_jobs WHERE upload_id=?', (upload_id,)).fetchone()
+                if job and job['status'] in ('running', 'queued'):
+                    return self.respond(409, {"error": "本批次正在处理或排队，请处理结束后再删除"})
+                db.execute('INSERT INTO upload_deletions VALUES (?,?,?)', (upload_id, now(), actor['username']))
+                db.commit()
+                return self.respond(200, {"id": upload_id, "deleted": True, "alreadyDeleted": False})
 
         def do_POST(self):
             if urlparse(self.path).path == "/api/internal/shutdown":
@@ -619,6 +653,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         return self.respond(401, {"error": "请先登录"})
                     if actor["role"] != "admin" or not self.csrf_ok():
                         return self.respond(403, {"error": "需要管理员权限及有效登录"})
+                    if hidden_resource(db, path):
+                        return self.respond(404, {"error": "记录不存在或已删除"})
                     try:
                         if path.startswith("/api/uploads/") and path.endswith("/review-all"):
                             upload_id = path[len("/api/uploads/"):-len("/review-all")]
@@ -692,6 +728,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             if request_id:
                                 saved = db.execute("SELECT id,filename,question_count,mode,status FROM uploads WHERE actor=? AND client_request_id=?", (actor["username"], request_id)).fetchone()
                                 if saved:
+                                    if deleted(db, saved['id']):
+                                        return self.respond(409, {"error": "该上传记录已删除；重新选择文件可创建新批次"})
                                     return self.respond(200, {"id": saved["id"], "filename": saved["filename"], "questionCount": saved["question_count"], "mode": saved["mode"], "status": saved["status"], "reused": True})
                             if codex_enabled and not ensure_runner():
                                 return self.respond(503, {"error": "服务未找到 Codex 命令，请检查启动环境后重试；原件尚未保存"})
@@ -814,6 +852,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 VALUES (?,'queued','后台单题复核排队中',?,?,1,1) ON CONFLICT(upload_id) DO UPDATE SET
                                 status='queued',stage='后台单题复核排队中',retry_round=1,results_ready=1,error='',updated_at=excluded.updated_at""",
                                 (row["upload_id"],now(),now()))
+                            from job_timing import reset as reset_timing
+                            reset_timing(db, row['upload_id'])
                             db.commit()
                             runner.wakeup.set()
                             return self.respond(202, {"queued": True, "draftId": draft_id, "timeoutSeconds": 600})
@@ -875,6 +915,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     if actor["role"] != "admin" or not self.csrf_ok():
                         return self.respond(403, {"error": "需要管理员权限及有效登录"})
                     try:
+                        if hidden_resource(db, path):
+                            return self.respond(404, {"error": "记录不存在或已删除"})
                         body = self.body_json()
                         if path == "/api/tags":
                             name, parent_id = body.get("name"), body.get("parentId")
@@ -938,6 +980,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     inserted = skipped = 0
                     stamp = now()
                     for q in records:
+                        if deleted(db, q['batchId']):
+                            raise ValueError('导入批次已删除，不能向其中追加题目')
                         existing = db.execute("SELECT batch_id,number FROM questions WHERE id=?", (q["id"],)).fetchone()
                         if existing:
                             if (existing["batch_id"], existing["number"]) != (q["batchId"], q["number"]):
@@ -972,6 +1016,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     if actor["role"] != "admin" or not self.csrf_ok():
                         return self.respond(403, {"error": "需要管理员权限及有效登录"})
                     try:
+                        if hidden_resource(db, path):
+                            return self.respond(404, {"error": "记录不存在或已删除"})
                         body = self.body_json()
                         if not isinstance(body, dict):
                             raise ValueError("请求无效")
@@ -1045,6 +1091,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     return self.respond(403, {"error": "CSRF 校验失败"})
                 try:
                     body = self.body_json()
+                    if hidden_resource(db, path):
+                        return self.respond(404, {"error": "记录不存在或已删除"})
                     if not isinstance(body, dict) or not isinstance(body.get("expectedVersion"), int):
                         raise ValueError("需要 expectedVersion")
                     changes = {k: v for k, v in body.items() if k in EDITABLE}

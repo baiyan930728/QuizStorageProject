@@ -14,7 +14,7 @@ from pathlib import Path
 import pymupdf
 
 from codex_assist import safe_markup
-from paper_structure import printed_label
+from answer_pdf_layout import css as template_css, typography, impose, source_sections
 
 
 def browser_executables() -> list[str]:
@@ -53,29 +53,39 @@ def _figure(draft: dict, folder: Path) -> str:
 
 def build_html(title: str, source: str, drafts: list[dict], folder: Path) -> str:
     articles = []
+    previous_section = ''
+    sections = source_sections(folder) if any(not d.get('section') for d in drafts) else {}
     for draft in sorted(drafts, key=lambda item: item["number"]):
         if not all(isinstance(draft.get(key), str) and draft[key].strip()
                    for key in ("stemHtml", "answerHtml", "analysisHtml")):
             raise ValueError(f"第 {draft['number']} 题缺少题干、答案或解析，请先补全")
         number = int(draft["number"])
+        section = (draft.get('section') or sections.get(draft.get('printedNumber') or number,'')).strip()
+        if section and section != previous_section:
+            articles.append('<h2 class="section">'+html.escape(section)+'</h2>')
+            previous_section = section
+        if draft.get('unnumbered'):
+            label = '题目：'
+        elif draft.get('subNumber'):
+            label = (str(draft['parentNumber']) if draft.get('parentNumber') else '')+'（'+str(draft['subNumber'])+'）'
+        else:
+            label = str(draft.get('printedNumber') or number)+'、'
+        stem = safe_markup(draft['stemHtml'])
+        stem = re.sub(r'^(\s*<p>)\s*'+re.escape(label),r'\1',stem,count=1)
         articles.append(
-            f'<article><h2>{html.escape(draft.get("printedLabel") or (printed_label(draft) if draft.get("section") else f"第 {number} 题"))}</h2><div class="stem">{safe_markup(draft["stemHtml"])}'
-            f'{_figure(draft, folder)}</div><div class="answer"><b>答案：</b>{safe_markup(draft["answerHtml"])}</div>'
-            f'<div class="analysis"><b>解析：</b>{safe_markup(draft["analysisHtml"], allow_diagrams=True)}</div></article>'
+            f'<article><div class="stem"><span class="question-number">{html.escape(label)}</span>{typography(stem)}'
+            f'{_figure(draft, folder)}</div><div class="answer"><span class="label">答案：</span>{typography(safe_markup(draft["answerHtml"]))}</div>'
+            f'<div class="analysis"><span class="label">解析：</span>{typography(safe_markup(draft["analysisHtml"], allow_diagrams=True))}</div></article>'
         )
     if not articles:
         raise ValueError("本批没有可导出的题目")
-    return ("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><style>"
-            "@page{size:A4;margin:18mm 17mm}body{font-family:'SimSun','Microsoft YaHei',serif;"
-            "font-size:12pt;line-height:1.65;color:#192f35}h1{text-align:center;font-size:19pt;margin:0 0 5mm}"
-            ".subtitle{text-align:center;color:#677; margin-bottom:10mm}article{break-inside:avoid-page;"
-            "border-top:1px solid #ccd6d0;padding:6mm 0}h2{font-size:13pt;margin:0 0 3mm}"
-            "p{margin:2mm 0}.stem{margin-bottom:3mm}.answer,.analysis{margin-top:3mm}"
-            ".analysis p{margin:2mm 0}svg[data-quiz-diagram]{display:block;max-width:100%;height:auto;max-height:85mm;margin:4mm 0;break-inside:avoid}.figure{display:block;max-width:85%;max-height:85mm;object-fit:contain;"
-            "margin:4mm 0}math{font-family:'Cambria Math','Times New Roman',serif;font-size:1em}"
-            "</style></head><body><h1>" + html.escape(title) + "答案与解析</h1><div class='subtitle'>"
-            "来源：" + html.escape(source) + " · 共 " + str(len(articles)) + " 题</div>"
-            + "".join(articles) + "</body></html>")
+    heading = title if title.endswith('答案与解析') else title+'答案与解析'
+    return ("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><style>"+template_css()
+            +"</style></head><body><h1>"+html.escape(heading)+"</h1>"+''.join(articles)
+            +"<script>function keepShortQuestions(){for(const a of document.querySelectorAll('article')){"
+             "a.classList.toggle('keep-together',a.getBoundingClientRect().height<=195)}}"
+             "window.addEventListener('beforeprint',keepShortQuestions);"
+             "document.fonts.ready.then(keepShortQuestions);</script></body></html>")
 
 
 def generate(title: str, source: str, drafts: list[dict], folder: Path) -> Path:
@@ -107,7 +117,9 @@ def generate(title: str, source: str, drafts: list[dict], folder: Path) -> Path:
                     if not document.page_count or not document[0].get_text().strip():
                         error = '生成的 PDF 为空'
                         continue
-                target_pdf.replace(output)
+                imposed_pdf = work / 'two-up.pdf'
+                impose(target_pdf, imposed_pdf, title)
+                imposed_pdf.replace(output)
                 return output
             except subprocess.TimeoutExpired as exc:
                 raise RuntimeError('本地 PDF 排版超过120秒，请稍后重试') from exc

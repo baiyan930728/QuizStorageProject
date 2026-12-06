@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from codex_assist import safe_markup
-from paper_structure import PaperLayout, paper_key, identity_fields, finalize, section_key
+from paper_structure import PaperLayout, paper_key, identity_fields, finalize, section_key, unnumbered_fields
 from watermarks import clean_text, RULE as WATERMARK_RULE
 
 SCHEMA = Path(__file__).with_name("page_transcription_schema.json")
@@ -130,7 +130,7 @@ def parse_page(data) -> list[dict]:
                        "continuationNumber": data.get('continuationNumber',0)})
     for question in questions:
         number = question.get("number")
-        if not isinstance(number, int) or isinstance(number, bool) or number < 1 or number > 999:
+        if type(number) is not int or number < 0 or number > 999:
             raise ValueError("逐页题号重复或无效")
         for field in ('parentNumber','subNumber'):
             value=question.get(field,0)
@@ -138,17 +138,23 @@ def parse_page(data) -> list[dict]:
                 raise ValueError('题目编号层级无效')
         if not isinstance(question.get('section',''),str) or len(question.get('section',''))>100:
             raise ValueError('章节标题无效')
-        key=paper_key(question)
-        if key in seen:
-            raise ValueError('逐页题号重复或无效')
-        seen.add(key)
         if question.get("confidence") not in ("high", "medium", "low"):
             raise ValueError("逐页置信标记无效")
         stem = clean_text(safe_markup(question.get("stemHtml", "")))
-        stem = re.sub(r"^<p>\s*(?:第\s*)?" + str(number) + r"\s*[、.．)）]\s*", "<p>", stem)
+        if number:
+            stem = re.sub(r"^<p>\s*(?:第\s*)?" + str(number) + r"\s*[、.．)）]\s*", "<p>", stem)
         if len(stem) < 6:
             raise ValueError("题干过短，需人工核对")
-        output.append({"number": number, "stemHtml": stem, "box": _box(question.get("box"), True),
+        box = _box(question.get('box'), True)
+        if number == 0:
+            if question.get('parentNumber', 0) or question.get('subNumber', 0):
+                raise ValueError('无印刷题号的独立题目不能带有未确认的子题编号')
+            question = {**question, **unnumbered_fields({'stemHtml': stem, 'box': box})}
+        key = paper_key(question)
+        if key in seen:
+            raise ValueError('逐页题号重复或无效')
+        seen.add(key)
+        output.append({"number": number, "stemHtml": stem, "box": box,
                        "figureBox": _box(question.get("figureBox"), False),
                        "notes": str(question.get("notes", ""))[:500], "confidence": question["confidence"],
                        **identity_fields(question)})
@@ -293,6 +299,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
         raise ValueError("已有题目确认或入库，不能自动重切本批；请先人工处理")
     old_data = [json.loads(r["data_json"]) for r in old_rows]
     if old_data and all(d.get("transcriptionVersion") == 1 for d in old_data):
+        from labelled_figures import repair_upload
+        repair_upload(db_path, upload_id)
         return len(old_data)
     references = {d["number"]: d for d in old_data if d.get("answerMatchStatus") == "按题号配对"
                   and sum(x['number']==d['number'] for x in old_data)==1}
@@ -314,7 +322,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
         nonlocal current_section
         expanded = []
         for item in questions:
-            independent = (item['number']==0 and new_data and new_data[-1].get('subNumber')
+            independent = (item['number']==0 and not item.get('unnumbered') and new_data and new_data[-1].get('subNumber')
                            and not new_data[-1].get('parentNumber') and not item.get('continuationNumber'))
             expanded.extend(layout.split_calculation_continuation(item,page_number) if independent else [layout.tag(item,page_number)])
         for item in expanded:
@@ -322,10 +330,13 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             current_section = item.get('section') or current_section
             item['section'] = current_section
             number = item["number"]
+            if item.get('unnumbered'):
+                number = len(new_data) + 1
+                item = {**item, **unnumbered_fields(item, page_number), 'number': number}
             if number == 0:
                 if not new_data:
                     number = 1
-                    item = {**item, "number": number, "box": [0.0, 0.0, 1.0, 1.0],
+                    item = {**item, **unnumbered_fields(item, page_number), "number": number, "box": [0.0, 0.0, 1.0, 1.0],
                             "notes": "首页无印刷题号，暂按第1题录入；请核对原页题干与题号",
                             "confidence": "low"}
                 else:
@@ -345,7 +356,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
                     _append_crop(folder / Path(previous["questionCropImage"]).name, continuation_crop)
                     attach_continuation_figure(previous, item, folder, image, page_number, len(pages), upload_id, len(new_data))
                     continue
-            fields=identity_fields({**item,'printedNumber':number})
+            fields=identity_fields({**item,'printedNumber':0 if item.get('unnumbered') else number})
             if fields['paperKey'] in seen:
                 raise ValueError(fields['printedLabel']+'在不同页重复，需人工确认')
             seen.add(fields['paperKey'])
@@ -366,6 +377,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             reference = references.get(number, {}) if not fields['subNumber'] else {}
             answer_crop_url = ""
             warnings = []
+            if item.get('unnumbered'):
+                warnings.append('原卷无印刷题号，按阅读顺序分配内部序号；请核对题目边界')
             if item["confidence"] != "high":
                 warnings.append("逐页识别需对照原卷核对：" + item["notes"][:120])
             if figure_html:
@@ -426,6 +439,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
         raise ValueError(f"{len(failures)} 页识别失败，{len(results)} 页成功结果已保留；重试仅补失败或已失效页。" + details)
     if not new_data:
         raise ValueError("逐页识别没有得到可录入题目")
+    from labelled_figures import attach_figures
+    attach_figures(new_data, folder, upload_id)
     for draft in new_data:
         if '如图' in draft['stemHtml'] and not draft['figureHtml'] and '<img' not in draft['stemHtml'] and '<table' not in draft['stemHtml']:
             draft['warnings'].append('题干引用图形，但尚未提取题图；请展开原卷核对是否跨页漏图，暂勿直接入库')

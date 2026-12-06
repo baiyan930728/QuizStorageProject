@@ -10,7 +10,7 @@ from unittest.mock import patch, Mock
 from PIL import Image
 
 import page_transcription as pages
-from codex_assist import Runner, enqueue, run_group, prompt_for, QuestionTimeoutError
+from codex_assist import Runner, enqueue, run_group, prompt_for, QuestionTimeoutError, TransientModelError
 from server import database, initialize
 from task_pool import completed_tasks, worker_count
 
@@ -281,6 +281,10 @@ class ParallelProcessingTest(unittest.TestCase):
             job = db.execute('SELECT * FROM codex_jobs').fetchone()
             self.assertEqual((job['status'], job['retry_round'], job['results_ready'], job['done_count']), ('queued', 1, 1, 1))
             stable = db.execute("SELECT version FROM drafts WHERE ordinal=2").fetchone()[0]
+            timer = db.execute('SELECT * FROM codex_job_timing WHERE upload_id=?',(self.uid,)).fetchone()
+            timing_start = timer['started_at']
+            self.assertIsNotNone(timing_start)
+            self.assertIsNone(timer['finished_at'])
         with patch('page_transcription.rebuild_upload', side_effect=AssertionError('补算不应重新切题')), \
              patch('codex_assist.run_group', side_effect=lambda ds, *args, **kwargs: [answer(ds[0])]) as model:
             runner._process(self.uid)
@@ -290,6 +294,9 @@ class ParallelProcessingTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT status FROM codex_jobs').fetchone()[0], 'completed')
             self.assertEqual(db.execute('SELECT done_count FROM codex_jobs').fetchone()[0], 2)
             self.assertEqual(db.execute('SELECT version FROM drafts WHERE ordinal=2').fetchone()[0], stable)
+            timer = db.execute('SELECT * FROM codex_job_timing WHERE upload_id=?',(self.uid,)).fetchone()
+            self.assertEqual(timer['started_at'],timing_start)
+            self.assertIsNotNone(timer['finished_at'])
 
     def test_background_timeout_stops_after_one_long_attempt(self):
         self.seed(transcribed=True)
@@ -306,6 +313,42 @@ class ParallelProcessingTest(unittest.TestCase):
             self.assertFalse(data['timeoutRetryPending'])
             self.assertTrue(data['timeoutRetryAttempted'])
             self.assertIn('人工完成', data['codexStatus'])
+
+    def test_first_round_network_failure_retries_only_affected_draft(self):
+        self.seed(count=2, transcribed=True)
+        def first(drafts, *args, **kwargs):
+            if drafts[0]['number'] == 1:
+                raise TransientModelError('Codex 服务暂时无法访问')
+            return [answer(drafts[0])]
+        runner = Runner(self.db)
+        with patch('page_transcription.rebuild_upload', return_value=2), \
+             patch('codex_assist.run_group', side_effect=first):
+            runner._process(self.uid)
+        with database(self.db) as db:
+            job = db.execute('SELECT * FROM codex_jobs').fetchone()
+            self.assertEqual((job['status'], job['results_ready'], job['done_count']), ('queued', 1, 1))
+            stable = db.execute('SELECT version FROM drafts WHERE ordinal=2').fetchone()[0]
+        with patch('codex_assist.run_group', side_effect=lambda ds, *a, **kw: [answer(ds[0])]) as model:
+            runner._process(self.uid)
+        self.assertEqual(model.call_count, 1)
+        self.assertEqual(model.call_args.args[0][0]['number'], 1)
+        with database(self.db) as db:
+            self.assertEqual(db.execute('SELECT version FROM drafts WHERE ordinal=2').fetchone()[0], stable)
+
+    def test_successful_retry_replaces_stale_model_warnings_not_original_warnings(self):
+        self.seed(transcribed=True)
+        with database(self.db) as db:
+            row = db.execute('SELECT data_json FROM drafts').fetchone()
+            data = json.loads(row[0])
+            data.update(timeoutRetryPending=True, warnings=['原卷图形须核对',
+                'Codex 识别把握度低，需人工核对', '该题未完成自动符号核算，请人工核对答案'])
+            db.execute('UPDATE drafts SET data_json=?', (json.dumps(data, ensure_ascii=False),))
+            db.execute('UPDATE codex_jobs SET retry_round=1,results_ready=1')
+        with patch('codex_assist.run_group', side_effect=lambda ds, *a, **kw: [{**answer(ds[0]), 'confidence': 'high'}]):
+            Runner(self.db)._process(self.uid)
+        with database(self.db) as db:
+            data = json.loads(db.execute('SELECT data_json FROM drafts').fetchone()[0])
+            self.assertEqual(data['warnings'], ['原卷图形须核对'])
 
     def test_background_retry_skips_reviewed_drafts(self):
         self.seed(transcribed=True)

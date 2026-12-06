@@ -26,6 +26,7 @@ from tag_catalog import load_catalog, allowed_names, prompt_catalog, CLASSIFICAT
 from tag_reference import reference_context, POLICY as TAG_REFERENCE_POLICY
 from html.parser import HTMLParser
 from pathlib import Path
+from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parent.parent
 SCHEMA = Path(__file__).with_name("codex_output_schema.json")
@@ -94,6 +95,27 @@ class QuestionTimeoutError(RuntimeError):
     pass
 
 
+class TransientModelError(RuntimeError):
+    """A model service/network failure, not a mathematical failure."""
+
+
+def model_failure(log, returncode):
+    lowered = log.lower()
+    if any(value in lowered for value in ('insufficient_quota', 'usage_limit_reached', 'quota exceeded', 'usage limit')):
+        return RuntimeError('Codex 用量限制，需等待额度恢复；本题结果已保留，不自动反复重试')
+    if any(value in lowered for value in ('401 unauthorized', 'invalid_api_key', 'not logged in', 'token expired')):
+        return RuntimeError('Codex 登录或认证失败，请检查本机登录状态')
+    patterns = ('unable to load site', 'workspace routing', 'connection reset', 'connection refused',
+                'error sending request', 'failed to connect', '502 bad gateway',
+                '503 service unavailable', '504 gateway timeout', 'temporarily unavailable',
+                'stream disconnected')
+    if any(value in lowered for value in patterns):
+        return TransientModelError('Codex 服务暂时无法访问或连接中断；尚未取得有效解题结果')
+    if '429' in lowered and any(value in lowered for value in ('rate limit', 'too many requests')):
+        return RuntimeError('Codex 请求限流，本题保留待重试，不立即重复请求')
+    return RuntimeError(f'Codex 未能返回有效结果（退出码 {returncode}）；请检查本地调用记录')
+
+
 def question_timeout_seconds() -> int:
     try:
         value = int(os.environ.get("QUIZ_CODEX_QUESTION_TIMEOUT_SECONDS", DEFAULT_QUESTION_TIMEOUT_SECONDS))
@@ -114,6 +136,8 @@ def cli_signed_in() -> bool:
 
 
 def initialize(db) -> None:
+    from job_timing import initialize as initialize_timing
+    initialize_timing(db)
     db.execute("""CREATE TABLE IF NOT EXISTS codex_jobs (
         upload_id TEXT PRIMARY KEY REFERENCES uploads(id),
         status TEXT NOT NULL, done_count INTEGER NOT NULL DEFAULT 0,
@@ -142,6 +166,8 @@ def enqueue(db, upload_id: str, stamp: str) -> dict:
                   VALUES (?, 'queued',0,?,'','等待逐页识别',?,?) ON CONFLICT(upload_id) DO UPDATE SET
                   status='queued',retry_round=0,done_count=0,total_count=excluded.total_count,error='',stage='等待逐页识别',updated_at=excluded.updated_at""",
                (upload_id, count, stamp, stamp))
+    from job_timing import reset as reset_timing
+    reset_timing(db, upload_id)
     for row in db.execute("SELECT id,data_json FROM drafts WHERE upload_id=? AND status!='已入库'", (upload_id,)).fetchall():
         data = json.loads(row["data_json"])
         # Retry a partial batch without paying for already saved successes again.
@@ -156,7 +182,10 @@ def enqueue(db, upload_id: str, stamp: str) -> dict:
 
 def job_record(db, upload_id: str) -> dict | None:
     row = db.execute("SELECT * FROM codex_jobs WHERE upload_id=?", (upload_id,)).fetchone()
-    return dict(row) if row else None
+    if row is None:
+        return None
+    from job_timing import get as timing_record
+    return {**dict(row), 'timing': timing_record(db, upload_id)}
 
 
 def _image_for(draft: dict, folder: Path, kind: str) -> Path | None:
@@ -204,6 +233,7 @@ def prompt_for(drafts: list[dict], has_answer: bool, catalog=None) -> str:
         "独立核验算术与结果；把可核验的原式写入 checkExpression、最终数值写入 checkResult。"
         "核验式必须是 Python 表达式，限整数、小数、四则运算、乘方、比较、条件表达式，以及 sum(表达式 for n in range(起点,终点))；"
         "不得写数学排版符号、中文、等号链、带分数、函数名或结果说明。例如分数写 3/4，带分数写 1+3/4。"
+        "checkResult优先写精确分数或整数；百分数的核验值也用精确分数，不用循环小数的长近似值。"
         "若题目无法表达成受支持的核验式，两字段留空并在 notes 写明需人工核算；不要假称已经运行 SymPy。"
         "分类讨论检查不重不漏；题意不清不得编造。"
         "stemHtml、answerHtml、analysisHtml 仅用简单 HTML 与 MathML；所有方程、分数、比例、代数式和几何符号用 MathML。"
@@ -316,22 +346,65 @@ def run_group(drafts: list[dict], folder: Path, has_answer: bool,
                 seen.add(str(image))
     command.append("-")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    process = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-                               creationflags=flags)
-    if process_callback:
-        process_callback(process)
-    try:
-        log, _ = process.communicate(prompt_for(drafts, has_answer,catalog), timeout=limit)
-    except subprocess.TimeoutExpired:
-        terminate_process(process)
-        process.communicate()
-        raise QuestionTimeoutError(f"单题解析超过 {limit} 秒")
-    finally:
-        if process_callback:
-            process_callback(None)
-    if process.returncode or not output.is_file():
-        raise RuntimeError("Codex 未能返回结果：" + re.sub(r"\s+", " ", log[-600:])[:300])
+    request_prompt = prompt_for(drafts, has_answer, catalog)
+    attempts = []
+    call_record = job_dir / f'call-{time.time_ns()}-{output.stem[-8:]}.metrics.json'
+    call_started = time.monotonic()
+    # Only the existing background round can retry a transient connection. Both
+    # attempts share its original deadline; successful normal calls stay single.
+    max_attempts = (2 if timeout_seconds is not None and limit > 180
+                    and os.environ.get('QUIZ_CODEX_TRANSIENT_RETRIES', '1') != '0' else 1)
+    for attempt in range(max_attempts):
+        remaining = limit if attempt == 0 else limit - (time.monotonic() - call_started)
+        if remaining <= 0:
+            raise QuestionTimeoutError(f'单题解析超过 {limit} 秒')
+        output.unlink(missing_ok=True)
+        entry = {'attempt': attempt+1, 'startedAt': datetime.now(timezone.utc).isoformat(),
+                 'allowedSeconds': round(remaining, 3), 'status': 'running'}
+        attempts.append(entry)
+        attempt_started = time.monotonic()
+        process = None
+        failure = None
+        try:
+            process = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+                                       creationflags=flags)
+            if process_callback:
+                process_callback(process)
+            log, _ = process.communicate(request_prompt, timeout=remaining)
+            entry['returncode'] = process.returncode
+            if process.returncode or not output.is_file() or not output.stat().st_size:
+                failure = model_failure(log, process.returncode)
+                entry['status'] = 'service_error' if isinstance(failure, TransientModelError) else 'cli_error'
+                entry['error'] = str(failure)
+            else:
+                entry['status'] = 'response_received'
+        except subprocess.TimeoutExpired:
+            terminate_process(process)
+            process.communicate()
+            entry['status'] = 'timeout'
+            failure = QuestionTimeoutError(f'单题解析超过 {limit} 秒')
+        except OSError:
+            entry['status'] = 'launch_error'
+            raise
+        finally:
+            if process_callback and process is not None:
+                process_callback(None)
+            entry['durationSeconds'] = round(time.monotonic() - attempt_started, 3)
+            entry['endedAt'] = datetime.now(timezone.utc).isoformat()
+            try:
+                call_record.write_text(json.dumps({'draftIds': [d['id'] for d in drafts],
+                    'budgetSeconds': limit, 'durationSeconds': round(time.monotonic()-call_started, 3),
+                    'attempts': attempts}, ensure_ascii=False), encoding='utf-8')
+            except OSError:
+                LOGGER.warning('调用记录未能保存：%s', call_record.name)
+        if failure is None:
+            break
+        if not isinstance(failure, TransientModelError) or attempt+1 >= max_attempts:
+            raise failure
+        if limit - (time.monotonic()-call_started) <= 5:
+            raise failure
+        time.sleep(2)
     try:
         payload = json.loads(output.read_text(encoding="utf-8"))
     except (ValueError, UnicodeError) as error:
@@ -377,8 +450,10 @@ class Runner:
         self.thread = threading.Thread(target=self._loop, daemon=True, name="quiz-codex-worker")
 
     def start(self):
-        from server import database
+        from server import database, now
+        from job_timing import recover
         with database(self.db_path) as db:
+            recover(db, now())
             db.execute("UPDATE codex_jobs SET status='queued' WHERE status='running'")
             db.commit()
         self.thread.start()
@@ -480,6 +555,31 @@ class Runner:
                  int(bool(job["results_ready"]) or (transcribed and done > 0)), now(), upload_id))
 
     def _process(self, upload_id: str):
+        from server import database, now
+        from job_timing import begin, end
+        tracking, failed = False, False
+        try:
+            with database(self.db_path) as db:
+                if db.execute('SELECT 1 FROM uploads WHERE id=?',(upload_id,)).fetchone():
+                    begin(db, upload_id, now())
+                    tracking = True
+        except Exception:
+            LOGGER.exception('批次计时启动失败，不影响原处理流程')
+        try:
+            return self._process_impl(upload_id)
+        except Exception:
+            failed = True
+            raise
+        finally:
+            if tracking:
+                try:
+                    with database(self.db_path) as db:
+                        row=db.execute('SELECT status FROM codex_jobs WHERE upload_id=?',(upload_id,)).fetchone()
+                        end(db, upload_id, now(), finished=failed or not row or row[0] not in ('queued','running'))
+                except Exception:
+                    LOGGER.exception('批次计时保存失败，不影响已生成内容')
+
+    def _process_impl(self, upload_id: str):
         from server import database, now
         from page_transcription import rebuild_upload
         with database(self.db_path) as db:
@@ -622,7 +722,14 @@ class Runner:
                         data["codexStatus"] = "已生成，待人工审核"
                         data["codexNeedsRegeneration"] = False
                         data["timeoutRetryPending"] = False
-                        data["warnings"] = [w for w in data.get("warnings", []) if w != "本题自动解析未完成，不影响后续题目；请人工补全答案和解析"]
+                        stale_model_warnings = {
+                            '本题自动解析未完成，不影响后续题目；请人工补全答案和解析',
+                            'Codex 识别把握度低，需人工核对',
+                            'SymPy 核算式与模型答案不一致，暂勿入库',
+                            '该题未完成自动符号核算，请人工核对答案',
+                            '未沿用答案卷方法，请核对原因',
+                        }
+                        data["warnings"] = [w for w in data.get("warnings", []) if w not in stale_model_warnings]
                         data["aiStatus"] = data["codexStatus"]
                         data["topic"] = result["topic"]
                         data["difficulty"] = result["difficulty"]
@@ -659,7 +766,7 @@ class Runner:
                                 continue
                             data["codexNeedsRegeneration"] = True
                             timed_out = isinstance(error, QuestionTimeoutError)
-                            data["timeoutRetryPending"] = (not retry and (timed_out or isinstance(error, GroupRetryError) or len(group) > 1)) or (retry and self.stopping.is_set())
+                            data["timeoutRetryPending"] = (not retry and (timed_out or isinstance(error, (GroupRetryError, TransientModelError)) or len(group) > 1)) or (retry and self.stopping.is_set())
                             if data["timeoutRetryPending"]:
                                 data["singleRetryReason"] = str(error)[:180]
                             data["timeoutRetryAttempted"] = retry

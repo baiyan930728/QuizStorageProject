@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import math
 
 import sympy
 
@@ -32,22 +33,31 @@ def _value(node, variables=None):
         if isinstance(node.op, ast.Mod):
             return left % right
         if isinstance(node.op, ast.Pow) and right.is_Integer and 0 <= right <= 20:
+            if max(abs(left.p).bit_length(), left.q.bit_length()) * int(right) > 8192:
+                raise ValueError("乘方超出核验预算")
             return left ** int(right)
-    if isinstance(node, ast.Compare) and len(node.ops) == 1:
-        left, right = _value(node.left, variables), _value(node.comparators[0], variables)
-        op = node.ops[0]
-        if isinstance(op, ast.Lt):
-            return bool(left < right)
-        if isinstance(op, ast.LtE):
-            return bool(left <= right)
-        if isinstance(op, ast.Gt):
-            return bool(left > right)
-        if isinstance(op, ast.GtE):
-            return bool(left >= right)
-        if isinstance(op, ast.Eq):
-            return bool(left == right)
-        if isinstance(op, ast.In) and isinstance(right, tuple):
-            return left in right
+    if isinstance(node, ast.Compare) and 1 <= len(node.ops) <= 4:
+        left = _value(node.left, variables)
+        for op, comparator in zip(node.ops, node.comparators):
+            right = _value(comparator, variables)
+            if isinstance(op, ast.Lt):
+                accepted = left < right
+            elif isinstance(op, ast.LtE):
+                accepted = left <= right
+            elif isinstance(op, ast.Gt):
+                accepted = left > right
+            elif isinstance(op, ast.GtE):
+                accepted = left >= right
+            elif isinstance(op, ast.Eq):
+                accepted = left == right
+            elif isinstance(op, ast.In) and isinstance(right, tuple):
+                accepted = left in right
+            else:
+                raise ValueError('不支持该比较')
+            if not accepted:
+                return False
+            left = right
+        return True
     if isinstance(node, ast.IfExp):
         return _value(node.body if _value(node.test, variables) else node.orelse, variables)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
@@ -76,14 +86,29 @@ def _value(node, variables=None):
 def verify(expression: str, result: str) -> bool | None:
     """Return True/False for supported expressions, None when not evaluable."""
     try:
+        if len(expression) > 4096 or len(result) > 256:
+            return None
         expression_tree = ast.parse(expression, mode="eval")
         result_tree = ast.parse(result, mode="eval")
-        if len(list(ast.walk(expression_tree))) > 120 or len(list(ast.walk(result_tree))) > 50:
+        if len(list(ast.walk(expression_tree))) > 320 or len(list(ast.walk(result_tree))) > 50:
             return None
         actual = _value(expression_tree.body)
         expected = _value(result_tree.body)
         if isinstance(actual, range) or isinstance(expected, range):
             return None
-        return sympy.simplify(actual - expected) == 0
+        if sympy.simplify(actual - expected) == 0:
+            return True
+        # Accept only an IEEE-scale rounding of a simple exact fraction, never
+        # a general tolerance that could hide a wrong count, integer or formula.
+        constant = result_tree.body
+        if isinstance(constant, ast.UnaryOp) and isinstance(constant.op, (ast.USub, ast.UAdd)):
+            constant = constant.operand
+        if (isinstance(constant, ast.Constant) and type(constant.value) is float
+                and isinstance(actual, sympy.Rational) and not actual.is_Integer
+                and len(str(abs(constant.value)).replace('.', '').replace('-', '')) >= 15
+                and expected.limit_denominator(10000) == actual
+                and math.isfinite(float(expected))):
+            return bool(abs(actual - expected) <= sympy.Rational(str(math.ulp(float(expected)) * 2)))
+        return False
     except (ValueError, SyntaxError, TypeError, OverflowError, AttributeError):
         return None

@@ -72,7 +72,10 @@ def prompt_guidance(drafts):
         policy += ('本题为纯计算，不需要辅助图，analysisDiagram必须为null。' if pure_calculation
                    else '本次关闭辅助图，analysisDiagram必须为null。')
     hints = method_context(drafts)
-    return policy + ('\n按题型选取的olympiad-math方法参考：\n'+hints if hints else '')
+    from skill_references import reference_context
+    reference = reference_context(drafts)
+    return (policy + ('\n按题型选取的olympiad-math方法参考：\n'+hints if hints else '')
+            + ('\n' + reference if reference else ''))
 
 
 def enhance_solution(item):

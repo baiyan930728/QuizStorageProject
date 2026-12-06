@@ -1,0 +1,20 @@
+{
+  "version": "y8-reference-2026-12-06",
+  "reference": "五年级秋季刷题11-Y8-1答案与解析.pdf",
+  "layout": "a4-two-up",
+  "chinese_font": "Microsoft YaHei",
+  "latin_font": "Times New Roman",
+  "body_pt": 11.05,
+  "line_pt": 14.6,
+  "title_pt": 23,
+  "section_pt": 14.05,
+  "top_pt": 48,
+  "outer_margin_pt": 48,
+  "inner_margin_pt": 22,
+  "bottom_pt": 62,
+  "question_gap_pt": 9,
+  "answer_color": "#1544a5",
+  "analysis_color": "#b02126",
+  "footer_pt": 9,
+  "footer_color": "#595959"
+}

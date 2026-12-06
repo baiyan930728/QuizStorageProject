@@ -20,7 +20,7 @@ def key(draft, folder, catalog=None):
     digest.update(Path(__file__).read_bytes())
     # Optional local drawing/selection rules can change while model prompts stay
     # the same. Do not reuse an earlier renderer's result after such a change.
-    for helper in ('analysis_diagrams.py','solution_enhancements.py'):
+    for helper in ('analysis_diagrams.py','solution_enhancements.py','skill_references.py','math_check.py'):
         digest.update(Path(__file__).with_name(helper).read_bytes())
     for name in ('questionCropImage','figureCropImage','answerCropImage'):
         value = draft.get(name)
