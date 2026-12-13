@@ -59,6 +59,27 @@ class SolutionEnhancementTest(unittest.TestCase):
             pdf_html=build_html('示例','YW',[{**result,'number':1}],Path(folder))
         self.assertIn('data-quiz-diagram="1"',pdf_html)
 
+    def test_dense_geometry_keeps_all_labels_and_original_coordinates(self):
+        data=json.loads(Path(__file__).with_name('dense_diagram_fixture.json').read_text(encoding='utf-8'))
+        before=deepcopy(data)
+        markup=render_diagram(data)
+        self.assertEqual(data,before)
+        root=ET.fromstring(markup[markup.index('<svg'):markup.index('</svg>')+6])
+        texts=[''.join(node.itertext()) for node in root.iter() if node.tag.split('}')[-1]=='text']
+        for point in data['points']:
+            self.assertIn(point['id'],texts)
+        self.assertEqual(len([n for n in root.iter() if n.tag.split('}')[-1]=='polygon']),1)
+        self.assertTrue(sanitize_svg(ET.tostring(root,encoding='unicode')))
+        self.assertIn('stroke-width="0.7"',markup)  # Far labels have leaders.
+
+    def test_halo_vocabulary_is_bounded_and_inert(self):
+        svg=render_diagram(diagram())
+        svg=svg[svg.index('<svg'):svg.index('</svg>')+6]
+        halo=svg.replace('<text ','<text stroke="#ffffff" stroke-width="3" paint-order="stroke fill" ',1)
+        self.assertTrue(sanitize_svg(halo))
+        self.assertFalse(sanitize_svg(halo.replace('stroke fill','url(evil)')))
+        self.assertFalse(sanitize_svg(halo.replace('stroke-width="3"','stroke-width="30"')))
+
     def test_invalid_optional_diagrams_do_not_discard_basic_answer(self):
         variants=[]
         bad=diagram();bad['points'][1]['y']=140;variants.append(bad)

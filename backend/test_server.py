@@ -270,11 +270,56 @@ class ServerTest(unittest.TestCase):
                       "reviewed": True, "answerHtml": "<math><mn>7</mn></math>", "analysisHtml": "<p>12减5得7。</p>"})
             status, result = self.call(f"/api/uploads/{upload_id}/answer-pdf", "POST")
             self.assertEqual((status, result["questionCount"]), (200, 1))
-            self.assertEqual(generate.call_args.args[0], "修改后的批次")
+            self.assertEqual(generate.call_args.args[0], "test答案与解析")
+            self.assertEqual(result['pdfFilename'], 'test解析.pdf')
+            self.assertEqual(generate.call_args.kwargs['heading'], 'test答案与解析')
             self.assertEqual(generate.call_args.args[1], "YY")
         with database(self.db_path) as db:
             initialize(db)
             self.assertTrue(db.execute("SELECT 1 FROM source_labels WHERE name='YY'").fetchone())
+
+    def test_pdf_names_are_editable_persistent_and_used_for_export_and_download(self):
+        from urllib.parse import quote
+        uid='a'*32
+        folder=Path(self.tmp.name)/'data/uploads'/uid
+        folder.mkdir(parents=True)
+        with database(self.db_path) as db:
+            db.execute("INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,batch_name) VALUES (?,'原卷.pdf','.pdf','待审核',1,'admin','now','考试批次别名')",(uid,))
+            draft={**self.sample(1),'reviewed':True}
+            db.execute("INSERT INTO drafts VALUES (?,?,1,1,'待审核',?,'now')",(uid+'-001',uid,json.dumps(draft)))
+        path='/api/uploads/'+uid
+        defaults={'pdfFilename':'原卷解析.pdf','pdfTitle':'原卷答案与解析'}
+        self.assertEqual(self.call('/api/uploads')[1][0]['pdfOptions'], defaults)
+        values={'pdfFilename':'教师自选版本','pdfTitle':'熊家数学讲评'}
+        self.assertEqual(self.call(path,'PATCH',values,user='teacher')[0],403)
+        self.assertEqual(self.call(path,'PATCH',{'pdfFilename':'bad\r\nname'})[0],400)
+        self.assertEqual(self.call(path,'PATCH',{'pdfFilename':'../x.pdf'})[0],400)
+        updated=self.call(path,'PATCH',values)[1]
+        expected={**values,'pdfFilename':'教师自选版本.pdf'}
+        self.assertEqual(updated['pdfOptions'],expected)
+        self.assertEqual(updated['batch_name'],'考试批次别名')
+        with database(self.db_path) as db:initialize(db)
+        self.assertEqual(self.call('/api/uploads')[1][0]['pdfOptions'],expected)
+        def render(*args,**kwargs):
+            target=args[3]/'answer-and-analysis.pdf';target.write_bytes(b'%PDF-fixture');return target
+        with patch('server.ROOT',Path(self.tmp.name)),patch('answer_pdf.generate',side_effect=render) as generate:
+            result=self.call(path+'/answer-pdf','POST')[1]
+            self.assertEqual(result['pdfFilename'],expected['pdfFilename'])
+            self.assertEqual(generate.call_args.kwargs['heading'],values['pdfTitle'])
+            req=Request(f'http://127.0.0.1:{self.server.server_port}'+result['url'],headers={
+                'Authorization':'Basic '+base64.b64encode(b'teacher:teacher-password-123').decode()})
+            with urlopen(req) as response:
+                self.assertIn("filename*=UTF-8''"+quote(expected['pdfFilename'],safe=''),response.headers['Content-Disposition'])
+                self.assertEqual(response.read(),b'%PDF-fixture')
+            changed=self.call(path,'PATCH',{'pdfTitle':'另一个标题'})[1]
+            self.assertIn('重新生成',changed['pdf_status'])
+            self.assertEqual(changed['pdfOptions']['pdfFilename'],expected['pdfFilename'])
+            custom={'pdfFilename':'直接生成.pdf','pdfTitle':'自定义首行，不加后缀'}
+            result=self.call(path+'/answer-pdf','POST',custom)[1]
+            self.assertEqual(result['pdfTitle'],custom['pdfTitle'])
+            self.assertEqual(generate.call_args.kwargs['heading'],custom['pdfTitle'])
+        reset=self.call(path,'PATCH',{'pdfFilename':'','pdfTitle':''})[1]
+        self.assertEqual(reset['pdfOptions'],defaults)
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -327,6 +372,89 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/questions/YW-2-1", "PATCH", {"expectedVersion": 1, "answerHtml": "旧写入"})[0], 409)
         history = self.call("/api/questions/YW-2-1/history")[1]
         self.assertEqual([(h["version"], h["action"]) for h in history], [(1, "import"), (2, "edit")])
+
+    def test_unnumbered_material_can_review_publish_and_republish_without_duplicates(self):
+        uid='9'*32
+        with database(self.db_path) as db:
+            db.execute("INSERT INTO uploads(id,filename,file_ext,status,question_count,actor,created_at,mode,batch_name,is_exam) VALUES (?,'资料.pdf','.pdf','待审核',2,'admin','now','content_only','资料录题',0)",(uid,))
+            for n in (1,2):
+                data={**self.sample(n),'id':uid+f'-{n:03}','batchId':uid,'mode':'content_only',
+                      'stemHtml':'<p>例题1</p>'+self.sample(n)['stemHtml'],
+                      'reviewed':False,'printedNumber':0,'unnumbered':True,
+                      'unnumberedKey':'page1:'+str(n)*20,'section':'第一讲 · 例题',
+                      'parentNumber':0,'subNumber':0,'secondaryTags':[]}
+                db.execute("INSERT INTO drafts VALUES (?,?,?,1,'待审核',?,'now')",(data['id'],uid,n,json.dumps(data,ensure_ascii=False)))
+        self.assertEqual(self.call('/api/uploads/'+uid+'/review-all','POST')[0],200)
+        status,result=self.call('/api/drafts/'+uid+'-001/publish','POST')
+        self.assertEqual((status,result.get('inserted')),(200,1),result)
+        status,result=self.call('/api/uploads/'+uid+'/publish','POST')
+        self.assertEqual((status,result.get('inserted')),(200,1),result)
+        again=self.call('/api/uploads/'+uid+'/publish','POST')
+        self.assertEqual((again[0],again[1]['inserted'],again[1]['skipped']),(200,0,2))
+        listed=self.call('/api/questions?batch_id='+uid)[1]
+        self.assertEqual(len(listed),2)
+        self.assertEqual([q['printedNumber'] for q in listed],[0,0])
+        self.assertNotEqual(listed[0]['paperKey'],listed[1]['paperKey'])
+        self.assertTrue(all(q['unnumbered'] for q in listed))
+        self.assertTrue(all(q['originalQuestionLabel']=='例题1' for q in listed))
+        self.assertEqual(listed[0]['stemHtml'],self.sample(1)['stemHtml'])
+        detail=self.call('/api/questions/'+uid+'-001')[1]
+        self.assertEqual(detail['answerHtml'],self.sample(1)['answerHtml'])
+        self.assertEqual(detail['analysisHtml'],self.sample(1)['analysisHtml'])
+        with database(self.db_path) as db:
+            self.assertEqual(db.execute('SELECT is_exam FROM batches WHERE id=?',(uid,)).fetchone()[0],0)
+            self.assertEqual(json.loads(db.execute('SELECT data_json FROM question_numbering WHERE question_id=?',(uid+'-001',)).fetchone()[0])['printedNumber'],0)
+
+    def test_invalid_printed_and_positional_ids_still_fail_atomically(self):
+        record={**self.sample(1),'printedNumber':0}
+        invalid=[record,{**record,'unnumbered':1},
+                 {**record,'unnumbered':True,'unnumberedKey':''},
+                 {**record,'unnumbered':True,'unnumberedKey':'untrusted'},
+                 {**record,'unnumbered':True,'unnumberedKey':'page1:'+'a'*20,'printedNumber':1},
+                 {**record,'unnumbered':True,'unnumberedKey':'page1:'+'a'*20,'subNumber':1},
+                 {**record,'unnumbered':True,'unnumberedKey':'page1:'+'a'*20,'printedNumber':False},
+                 {**record,'unnumbered':True,'unnumberedKey':'page1:'+'a'*20,'number':0}]
+        for item in invalid:
+            with self.subTest(item=item):
+                self.assertEqual(self.call('/api/batches/import','POST',{'questions':[item]})[0],400)
+                self.assertEqual(self.call('/api/questions')[1],[])
+        self.assertEqual(self.call('/api/batches/import','POST',{'questions':[self.sample(1)]})[0],200)
+
+    def test_paged_bank_returns_25_answers_but_no_analysis_and_searches_only_stems(self):
+        data=[{**self.sample(n),'stemHtml':f'<p>苹果题目{n}</p>' if n<=30 else '<p>香蕉题目</p>',
+               'analysisHtml':'只在解析出现的秘密词','source':'YW' if n<=30 else 'BB'} for n in range(1,61)]
+        self.assertEqual(self.call('/api/batches/import','POST',{'questions':data})[0],200)
+        self.assertEqual(self.call('/api/question-page',user=None)[0],401)
+        status,first=self.call('/api/question-page',user='teacher')
+        self.assertEqual((status,first['total'],first['pageSize'],first['totalPages']),(200,60,25,3))
+        self.assertEqual([q['number'] for q in first['items']],list(range(1,26)))
+        self.assertTrue(all(q['answerHtml'] and 'analysisHtml' not in q for q in first['items']))
+        second=self.call('/api/question-page?page=2')[1]
+        self.assertEqual([q['number'] for q in second['items']],list(range(26,51)))
+        last=self.call('/api/question-page?page=999')[1]
+        self.assertEqual((last['page'],len(last['items'])),(3,10))
+        from urllib.parse import urlencode
+        self.assertEqual(self.call('/api/question-page?'+urlencode({'q':'秘密词'}))[1]['total'],0)
+        filtered=self.call('/api/question-page?'+urlencode({'source':'YW','difficulty':'中档','primary':'应用题','q':'苹果','page':2}))[1]
+        self.assertEqual((filtered['total'],len(filtered['items'])),(30,5))
+        detail=self.call('/api/questions/'+first['items'][0]['id'])[1]
+        self.assertEqual(detail['analysisHtml'],'只在解析出现的秘密词')
+        self.assertEqual(len(self.call('/api/questions')[1]),60)  # Legacy consumers unchanged.
+        for query in ['page=0','page=-1','page=x','page_size=101','page_size=0','tag_id=nope']:
+            self.assertEqual(self.call('/api/question-page?'+query)[0],400,query)
+
+    def test_paged_bank_hides_soft_deleted_rows_and_fetches_only_current_page_tags(self):
+        uid,_=self.deletion_upload()
+        self.assertEqual(self.call('/api/batches/import','POST',{'questions':[{**self.sample(1),'id':uid+'-q','batchId':uid,'stemHtml':'包含100%和下划线_及反斜线\\的题干'}]})[0],200)
+        from urllib.parse import urlencode
+        listed=self.call('/api/question-page?'+urlencode({'q':'100%'}))[1]
+        self.assertEqual(listed['total'],1)
+        self.assertTrue(listed['items'][0]['tagIds'])
+        tag=listed['items'][0]['tagIds'][0]
+        self.assertEqual(self.call('/api/question-page?tag_id='+str(tag))[1]['total'],1)
+        self.assertEqual(self.call('/api/uploads/'+uid,'DELETE')[0],200)
+        hidden=self.call('/api/question-page')[1]
+        self.assertEqual((hidden['libraryTotal'],hidden['total'],hidden['items']),(0,0,[]))
 
     def test_printed_identity_survives_import_list_detail_and_history(self):
         first=self.sample(1)

@@ -43,7 +43,11 @@ class TaxonomyTest(unittest.TestCase):
                 with database(path) as db:
                     db.execute("UPDATE uploads SET auto_answer_pdf=1 WHERE id='u'")
                 generate_optional_pdf(path, 'u', Path(temp))
-                self.assertIn('待审核', generate.call_args.args[0])
+                self.assertEqual(generate.call_args.kwargs['heading'], 'a答案与解析')
+                with database(path) as db:
+                    db.execute("UPDATE uploads SET pdf_title='自定义讲评标题',pdf_filename='讲评.pdf' WHERE id='u'")
+                generate_optional_pdf(path, 'u', Path(temp))
+                self.assertEqual(generate.call_args.kwargs['heading'],'自定义讲评标题')
                 generate.side_effect = RuntimeError('export failed')
                 generate_optional_pdf(path, 'u', Path(temp))
                 with database(path) as db:

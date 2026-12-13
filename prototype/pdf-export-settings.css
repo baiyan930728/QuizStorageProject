@@ -1,0 +1,6 @@
+.pdf-export-settings{margin:18px 0 22px;padding:16px;border:1px solid #dedcd1;border-radius:8px;background:#f8f7f2}
+.pdf-name-fields{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:12px}
+.pdf-name-fields label{display:block;font-size:14px}
+.pdf-name-fields input{display:block;width:100%;min-width:0;margin-top:6px;background:#fff}
+.pdf-export-settings .muted{font-size:13px}
+@media(max-width:750px){.pdf-name-fields{grid-template-columns:1fr;gap:12px}}

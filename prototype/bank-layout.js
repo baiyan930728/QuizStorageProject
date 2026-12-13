@@ -24,6 +24,8 @@ bankResults.className = 'bank-results';
 main.insertBefore(bankLayout, filterCard);
 bankLayout.append(tagCard, bankResults);
 bankResults.append(filterCard, listCard);
+const bankPager = document.querySelector('.bank-pager');
+if(bankPager)bankResults.append(bankPager);
 tagCard.classList.add('bank-type-directory');
 tagCard.querySelector('h2').textContent = '题目类型';
 document.querySelector('.toolbar a[href="资料上传.html"]')?.classList.add('nav-action','upload-action');

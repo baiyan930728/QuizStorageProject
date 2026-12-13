@@ -7,6 +7,7 @@ it is shown in the browser. It never publishes a question.
 from __future__ import annotations
 
 from taxonomy import CLASSIFICATION_RULE
+import codex_cli
 
 import html
 import hashlib
@@ -88,7 +89,7 @@ def safe_markup(value: str, *, allow_diagrams: bool = False) -> str:
 
 
 def cli_available() -> bool:
-    return shutil.which("codex") is not None
+    return codex_cli.resolve() is not None
 
 
 class QuestionTimeoutError(RuntimeError):
@@ -128,7 +129,7 @@ def cli_signed_in() -> bool:
     if not cli_available():
         return False
     try:
-        result = subprocess.run(["codex", "login", "status"], capture_output=True,
+        result = subprocess.run([codex_cli.require(), "login", "status"], capture_output=True,
                                 text=True, timeout=8, check=False)
         return result.returncode == 0 and "Logged in" in (result.stdout + result.stderr)
     except (OSError, subprocess.TimeoutExpired):
@@ -295,9 +296,7 @@ def run_group(drafts: list[dict], folder: Path, has_answer: bool,
     started = time.monotonic()
     limit = question_timeout_seconds() if timeout_seconds is None else timeout_seconds
     folder = folder.resolve()
-    codex = shutil.which("codex")
-    if not codex:
-        raise RuntimeError("未安装 Codex CLI")
+    codex = codex_cli.require()
     job_dir = folder / "codex-work"
     job_dir.mkdir(exist_ok=True)
     output = job_dir / ("result-" + hashlib.sha256("|".join(d["id"] for d in drafts).encode()).hexdigest()[:20] + ".json")
@@ -366,7 +365,7 @@ def run_group(drafts: list[dict], folder: Path, has_answer: bool,
         process = None
         failure = None
         try:
-            process = subprocess.Popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            process = codex_cli.popen(command, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
                                        creationflags=flags)
             if process_callback:
@@ -422,6 +421,7 @@ def generate_optional_pdf(db_path: Path, upload_id: str, folder: Path) -> None:
     """Local PDF export failure must never discard successful AI answers."""
     from server import database, draft_record
     from answer_pdf import generate
+    from pdf_naming import options as pdf_options
     with database(db_path) as db:
         upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
         if not upload or not upload["auto_answer_pdf"]:
@@ -430,7 +430,8 @@ def generate_optional_pdf(db_path: Path, upload_id: str, folder: Path) -> None:
             "SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,))]
         db.execute("UPDATE uploads SET pdf_status='正在生成待审核版' WHERE id=?", (upload_id,))
     try:
-        generate((upload["batch_name"] or upload["filename"]) + "（待审核）", upload["source_label"], drafts, folder)
+        settings = pdf_options(upload)
+        generate(settings['pdfTitle'], upload["source_label"], drafts, folder, heading=settings['pdfTitle'])
         state = "已生成待审核版"
     except Exception as error:
         state = "PDF 未生成：" + str(error)[:180]
@@ -451,10 +452,9 @@ class Runner:
 
     def start(self):
         from server import database, now
-        from job_timing import recover
+        from task_recovery import pause_interrupted
         with database(self.db_path) as db:
-            recover(db, now())
-            db.execute("UPDATE codex_jobs SET status='queued' WHERE status='running'")
+            pause_interrupted(db, now())
             db.commit()
         self.thread.start()
 
@@ -549,8 +549,8 @@ class Runner:
             interrupted = self.stopping.is_set()
             db.execute("""UPDATE codex_jobs SET status=?,stage=?,error=?,done_count=?,
                 total_count=?,results_ready=?,updated_at=? WHERE upload_id=?""",
-                ("queued" if interrupted else "partial",
-                 "服务停止，等待恢复" if interrupted else "处理异常，已保留结果，可重试",
+                ("partial",
+                 "服务中断，等待手动继续" if interrupted else "处理异常，已保留结果，可重试",
                  "后台异常：" + detail, done, len(rows),
                  int(bool(job["results_ready"]) or (transcribed and done > 0)), now(), upload_id))
 
@@ -623,8 +623,8 @@ class Runner:
         except Exception as error:
             with database(self.db_path) as db:
                 db.execute("UPDATE codex_jobs SET status=?,error=?,stage=?,updated_at=? WHERE upload_id=?",
-                           ("queued" if self.stopping.is_set() else "partial", str(error)[:1000],
-                            "等待逐页识别" if self.stopping.is_set() else "逐页识别失败", now(), upload_id))
+                           ("partial", str(error)[:1000],
+                            "服务中断，等待手动继续" if self.stopping.is_set() else "逐页识别失败", now(), upload_id))
                 db.commit()
             return
         with database(self.db_path) as db:
@@ -737,6 +737,8 @@ class Runner:
                         for key in ("stemHtml", "answerHtml", "analysisHtml", "handwrittenMethod"):
                             if result.get(key):
                                 data[key] = result[key]
+                        from content_intake import clean_question
+                        data = clean_question(data)
                         if result["confidence"] == "low":
                             data.setdefault("warnings", []).append("Codex 识别把握度低，需人工核对")
                         if result["symbolicCheck"] is False:
@@ -770,7 +772,7 @@ class Runner:
                             if data["timeoutRetryPending"]:
                                 data["singleRetryReason"] = str(error)[:180]
                             data["timeoutRetryAttempted"] = retry
-                            data["codexStatus"] = ("排队中" if self.stopping.is_set() else "等待后台单题补算／复核（10分钟）" if data["timeoutRetryPending"] else "解析待人工完成：" + str(error)[:150])
+                            data["codexStatus"] = ("服务中断，等待手动继续" if self.stopping.is_set() else "等待后台单题补算／复核（10分钟）" if data["timeoutRetryPending"] else "解析待人工完成：" + str(error)[:150])
                             if not self.stopping.is_set() and not data["timeoutRetryPending"]:
                                 data.setdefault("warnings", []).append("本题自动解析未完成，不影响后续题目；请人工补全答案和解析")
                             db.execute("UPDATE drafts SET data_json=? WHERE id=?", (json.dumps(data, ensure_ascii=False), row["id"]))
@@ -787,8 +789,8 @@ class Runner:
             generate_optional_pdf(self.db_path, upload_id, folder)
         with database(self.db_path) as db:
             unresolved = sum(not (json.loads(r["data_json"]).get("answerHtml") and json.loads(r["data_json"]).get("analysisHtml")) for r in latest)
-            status = "queued" if self.stopping.is_set() else "completed" if not errors and not unresolved else "partial"
-            stage = "等待后台补算" if status == "queued" and retry else "已完成" if status == "completed" else "部分完成"
+            status = "partial" if self.stopping.is_set() else "completed" if not errors and not unresolved else "partial"
+            stage = "服务中断，等待手动继续" if self.stopping.is_set() else "已完成" if status == "completed" else "部分完成"
             db.execute("UPDATE codex_jobs SET status=?,results_ready=1,done_count=?,error=?,stage=?,updated_at=? WHERE upload_id=?",
                        (status, done, "；".join(errors)[:1000], stage, now(), upload_id))
             db.commit()

@@ -122,7 +122,7 @@ table{{border-collapse:collapse;max-width:100%;break-inside:avoid}}td,th{{border
 '''
 
 
-def impose(source, target, title):
+def impose(source, target, title, *, exact_title=False):
     """Keep selectable text, MathML glyphs and vectors; no screenshot pages."""
     p=profile()
     with pymupdf.open(source) as logical, pymupdf.open() as result:
@@ -151,6 +151,6 @@ def impose(source, target, title):
             if index+1<total:
                 spread.show_pdf_page(pymupdf.Rect(width,0,2*width,height),logical,index+1)
             spread.draw_line((width,57),(width,height-65),color=(.65,.65,.65),width=.4)
-        result.set_metadata({'title':title if title.endswith('答案与解析') else title+'答案与解析','subject':f'对开排版；逻辑页数：{total}',
+        result.set_metadata({'title':title if exact_title or title.endswith('答案与解析') else title+'答案与解析','subject':f'对开排版；逻辑页数：{total}',
                              'producer':'QuizStorageProject / '+p['version']})
         result.save(target,garbage=4,deflate=True)

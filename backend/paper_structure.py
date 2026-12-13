@@ -3,7 +3,7 @@ import hashlib
 import re
 
 NUMBERING_FIELDS = ('section', 'printedNumber', 'parentNumber', 'subNumber', 'printedLabel', 'paperKey',
-                    'unnumbered', 'unnumberedKey')
+                    'unnumbered', 'unnumberedKey', 'originalQuestionLabel')
 SECTION = re.compile(r'^\s*([一二三四五六七八九十百\d]+)[、.．]\s*([^（(\n]{1,30})')
 
 

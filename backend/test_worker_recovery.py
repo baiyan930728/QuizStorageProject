@@ -161,7 +161,7 @@ class WorkerRecoveryTest(unittest.TestCase):
         self.runner._record_unexpected_failure(self.first, 'OSError: 原页不可读')
         self.assertEqual(self.job(self.first)['results_ready'], 0)
 
-    def test_completed_job_is_not_downgraded_and_stop_requeues_interrupted_job(self):
+    def test_completed_job_is_not_downgraded_and_stop_pauses_interrupted_job(self):
         self.seed(self.first)
         self.seed(self.second)
         with database(self.db) as db:
@@ -170,7 +170,7 @@ class WorkerRecoveryTest(unittest.TestCase):
         self.assertEqual(self.job(self.first)['status'], 'completed')
         self.runner.stopping.set()
         self.runner._record_unexpected_failure(self.second, 'interrupted')
-        self.assertEqual(self.job(self.second)['status'], 'queued')
+        self.assertEqual(self.job(self.second)['status'], 'partial')
 
     def test_restart_recovers_running_job_without_discarding_saved_data(self):
         self.seed(self.second, saved=True)
@@ -185,9 +185,12 @@ class WorkerRecoveryTest(unittest.TestCase):
 
         with patch.object(self.runner, '_process', side_effect=process):
             self.runner.start()
-            self.runner.thread.join(3)
+            self.runner.stopping.wait(.1)
+            self.runner.stop()
         self.assertFalse(self.runner.thread.is_alive())
-        self.assertEqual(observed, ['queued'])
+        self.assertEqual(observed, [])
+        self.assertEqual(self.job(self.second)['status'], 'partial')
+        self.assertIn('手动', self.job(self.second)['stage'])
         with database(self.db) as db:
             self.assertEqual(tuple(db.execute('SELECT * FROM drafts').fetchone()), before)
 

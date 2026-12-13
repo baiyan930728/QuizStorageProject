@@ -27,9 +27,13 @@ def _element(parent, tag, **attrs):
                          {k.replace('_', '-'): str(v) for k, v in attrs.items()})
 
 
-def _text(parent, x, y, text, anchor='middle'):
+def _text(parent, x, y, text, anchor='middle', halo=False):
     node = _element(parent, 'text', x=round(x, 2), y=round(y, 2), fill=INK,
                     font_size=18, font_family='Times New Roman, SimSun, serif', text_anchor=anchor)
+    if halo:
+        node.set('stroke', '#ffffff')
+        node.set('stroke-width', '3')
+        node.set('paint-order', 'stroke fill')
     for part in re.findall(r'[A-Za-z]+|[^A-Za-z]+', text):
         italic = part.isascii() and part.isalpha() and part not in ('cm', 'mm', 'dm', 'km', 'kg', 'min', 'ml')
         _element(node, 'tspan', font_style='italic' if italic else 'normal').text = part
@@ -176,19 +180,38 @@ def render_diagram(data):
     for x, y, text in points.values():
         if not text:
             continue
-        width = sum(10 if ord(c)<128 else 18 for c in text)
+        width = sum(12 if ord(c)<128 else 18 for c in text)
         if width > 540:
             raise ValueError('点标注过长，请在解析中说明')
-        for ox, oy in ((8,-9),(8,24),(-width-8,-9),(-width-8,24),(-width/2,-20),(-width/2,34)):
+        offsets = [(8,-9),(8,24),(-width-8,-9),(-width-8,24),(-width/2,-20),(-width/2,34)]
+        # Bounded local label search: keep every mathematical point unchanged.
+        offsets += [(radius*math.cos(angle)-width/2, radius*math.sin(angle)+6)
+                    for radius in (28,40,52) for angle in
+                    (0,math.pi/4,math.pi/2,3*math.pi/4,math.pi,5*math.pi/4,3*math.pi/2,7*math.pi/4)]
+        choices = []
+        for ox, oy in offsets:
             left, baseline = max(3, min(597-width, x+ox)), max(20, min(355, y+oy))
             box = (left, baseline-18, left+width, baseline+3)
-            collision = any(box[0]<b[2] and box[2]>b[0] and box[1]<b[3] and box[3]>b[1] for b in used_boxes)
-            if not collision and not any(crosses_label(box,a,b) for a,b in occupied_edges):
+            collision = any(box[0]<b[2]+6 and box[2]>b[0]-6 and box[1]<b[3]+6 and box[3]>b[1]-6 for b in used_boxes)
+            covers_point = any(left-2<=px<=left+width+2 and baseline-20<=py<=baseline+5
+                               for px,py,_ in points.values())
+            if collision or covers_point:
+                continue
+            crossings = sum(crosses_label(box,a,b) for a,b in occupied_edges)
+            choices.append((crossings, math.hypot(left+width/2-x,baseline-6-y),left,baseline,box))
+            if not crossings:
                 break
-        else:
+        if not choices:
             raise ValueError('图形标注过密或与线条重叠，需人工调整')
+        crossings, distance, left, baseline, box = min(choices, key=lambda c:(c[0],c[1]))
+        if crossings > 2:
+            raise ValueError('图形标注无法清晰放置，需人工调整')
+        if distance > 32:
+            # A short leader associates a displaced label with its original point.
+            tx=max(left,min(left+width,x));ty=max(baseline-18,min(baseline,y))
+            _element(root,'line',x1=x,y1=y,x2=round(tx,2),y2=round(ty,2),stroke=INK,stroke_width=.7)
         used_boxes.append(box)
-        _text(root, left, baseline, text, 'start')
+        _text(root, left, baseline, text, 'start',halo=bool(crossings))
     # Crop unused canvas space locally, retaining the original text size.
     boxes = [(x,y,x,y) for x,y,_ in points.values()] + used_boxes
     for circle in data['circles']:
@@ -219,7 +242,7 @@ def sanitize_svg(source):
             'line': {'x1','y1','x2','y2','stroke','stroke-width','stroke-dasharray'},
             'polygon': {'points','fill','stroke','stroke-width'},
             'circle': {'cx','cy','r','fill','stroke','stroke-width'},
-            'text': {'x','y','fill','font-size','font-family','text-anchor'},
+            'text': {'x','y','fill','font-size','font-family','text-anchor','stroke','stroke-width','paint-order'},
             'tspan': {'font-style'},
         }
         numeric = {'x','y','x1','y1','x2','y2','cx','cy','r','width','height','stroke-width','font-size'}
@@ -238,7 +261,7 @@ def sanitize_svg(source):
                     n = number(float(value))
                     if key == 'font-size' and not 10 <= n <= 24 or key == 'stroke-width' and not 0 < n <= 3:
                         return ''
-                elif key in ('fill','stroke') and value not in (INK,'#e2eadf','none'):
+                elif key in ('fill','stroke') and value not in (INK,'#e2eadf','none') and not (tag=='text' and key=='stroke' and value=='#ffffff'):
                     return ''
                 elif key == 'points':
                     values = re.split(r'[ ,]+', value.strip())
@@ -261,6 +284,8 @@ def sanitize_svg(source):
                 elif key == 'font-style' and value not in ('normal','italic'):
                     return ''
                 elif key == 'text-anchor' and value not in ('start','middle','end'):
+                    return ''
+                elif key == 'paint-order' and value != 'stroke fill':
                     return ''
                 elif key == 'stroke-dasharray' and value != '5 4':
                     return ''

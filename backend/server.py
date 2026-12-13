@@ -41,6 +41,7 @@ from taxonomy_migration import migrate_combination
 from paper_structure import NUMBERING_FIELDS, identity_fields
 from tag_catalog import load_catalog
 from upload_visibility import deleted, hidden_resource
+from pdf_naming import options as pdf_options, save as save_pdf_options
 
 
 def now() -> str:
@@ -168,6 +169,8 @@ def initialize(db: sqlite3.Connection) -> None:
                                ("is_exam", "INTEGER NOT NULL DEFAULT 1"),
                                ("auto_answer_pdf", "INTEGER NOT NULL DEFAULT 0"),
                                ("pdf_status", "TEXT NOT NULL DEFAULT ''"),
+                               ("pdf_filename", "TEXT NOT NULL DEFAULT ''"),
+                               ("pdf_title", "TEXT NOT NULL DEFAULT ''"),
                                ("client_request_id", "TEXT")):
         if column not in upload_columns:
             db.execute(f"ALTER TABLE uploads ADD COLUMN {column} {definition}")
@@ -241,8 +244,16 @@ def import_topic_tags(db: sqlite3.Connection, question_id: str, topic: str) -> N
 
 def save_numbering(db, record):
     if any(k in record for k in NUMBERING_FIELDS):
-        if type(record.get('printedNumber',record['number'])) is not int or not 1<=record.get('printedNumber',record['number'])<=999:
+        printed = record.get('printedNumber',record['number'])
+        unnumbered = record.get('unnumbered', False)
+        if type(unnumbered) is not bool:
+            raise ValueError('无题号标记无效')
+        if type(printed) is not int or not (printed == 0 if unnumbered else 1 <= printed <= 999):
             raise ValueError('原卷题号无效')
+        if unnumbered and (not isinstance(record.get('unnumberedKey'),str)
+                or not re.fullmatch(r'page\d{1,5}:[0-9a-f]{20}',record['unnumberedKey'])
+                or record.get('parentNumber',0) != 0 or record.get('subNumber',0) != 0):
+            raise ValueError('无题号题目的内部定位标识无效')
         if not isinstance(record.get('section',''),str) or len(record.get('section',''))>100 or any(type(record.get(k,0)) is not int or not 0<=record.get(k,0)<=999 for k in ('parentNumber','subNumber')):
             raise ValueError('原卷编号层级无效')
         data=identity_fields(record)
@@ -282,8 +293,9 @@ def validate_record(item: object) -> dict:
 
 
 def draft_record(row: sqlite3.Row) -> dict:
-    return {"id": row["id"], "uploadId": row["upload_id"], "ordinal": row["ordinal"],
-            "version": row["version"], "status": row["status"], **json.loads(row["data_json"])}
+    from content_intake import clean_question
+    return clean_question({"id": row["id"], "uploadId": row["upload_id"], "ordinal": row["ordinal"],
+            "version": row["version"], "status": row["status"], **json.loads(row["data_json"])})
 
 
 def suggest_draft(db: sqlite3.Connection, row: sqlite3.Row, *, only_untouched: bool = False) -> dict:
@@ -466,6 +478,11 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            if filename == 'answer-and-analysis.pdf':
+                with database(db_path) as db:
+                    upload = db.execute('SELECT * FROM uploads WHERE id=?', (upload_id,)).fetchone()
+                name = pdf_options(upload)['pdfFilename']
+                self.send_header('Content-Disposition', "attachment; filename=\"answer-and-analysis.pdf\"; filename*=UTF-8''" + quote(name, safe=''))
             self.end_headers()
             self.wfile.write(body)
 
@@ -510,7 +527,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                 if url.path == "/api/uploads":
                     from job_timing import all_records
                     timings = all_records(db)
-                    return self.respond(200, [{**dict(r), 'timing': timings.get(r['id'])} for r in db.execute(
+                    return self.respond(200, [{**dict(r), 'timing': timings.get(r['id']), 'pdfOptions': pdf_options(r)} for r in db.execute(
                         "SELECT u.*,j.status AS codex_status,j.stage AS codex_stage,j.done_count AS codex_done,j.total_count AS codex_total,j.error AS codex_error,j.results_ready AS codex_results_ready,j.retry_round AS codex_retry_round "
                         "FROM uploads u LEFT JOIN codex_jobs j ON j.upload_id=u.id WHERE NOT EXISTS "
                         "(SELECT 1 FROM upload_deletions d WHERE d.upload_id=u.id) ORDER BY u.created_at DESC")])
@@ -535,6 +552,12 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     return self.respond(200, tag_tree(db))
                 if url.path == "/api/source-labels":
                     return self.respond(200, [r[0] for r in db.execute("SELECT name FROM source_labels ORDER BY name")])
+                if url.path == "/api/question-page":
+                    from question_queries import question_page
+                    try:
+                        return self.respond(200, question_page(db, url.query))
+                    except ValueError as error:
+                        return self.respond(400, {"error": str(error)})
                 if url.path == "/api/questions":
                     filters = parse_qs(url.query)
                     conditions, values = ["NOT EXISTS (SELECT 1 FROM upload_deletions d WHERE d.upload_id=q.batch_id)"], []
@@ -706,12 +729,19 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
                             if not upload:
                                 return self.respond(404, {"error": "上传记录不存在"})
+                            body = self.body_json() if int(self.headers.get('Content-Length', '0')) else {}
+                            if not isinstance(body, dict):
+                                raise ValueError('PDF 设置无效')
+                            settings = pdf_options(upload, body)
                             drafts = [draft_record(row) for row in db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,))]
                             if any(not draft.get("reviewed") for draft in drafts):
                                 raise ValueError("请先审核本批全部题目，再生成配套答案 PDF")
                             folder = ROOT / "data" / "uploads" / upload_id
-                            generate(upload["batch_name"] or Path(upload["filename"]).stem, upload["source_label"], drafts, folder)
-                            return self.respond(200, {"url": f"/api/uploads/{upload_id}/files/answer-and-analysis.pdf", "questionCount": len(drafts)})
+                            generate(settings['pdfTitle'], upload["source_label"], drafts, folder, heading=settings['pdfTitle'])
+                            save_pdf_options(db, upload_id, settings)
+                            db.execute("UPDATE uploads SET pdf_status='已生成' WHERE id=?", (upload_id,))
+                            db.commit()
+                            return self.respond(200, {"url": f"/api/uploads/{upload_id}/files/answer-and-analysis.pdf", "questionCount": len(drafts), **settings})
                         if path == "/api/users":
                             body = self.body_json()
                             username, password = body.get("username"), body.get("password")
@@ -758,6 +788,16 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 return filename, ext, content
                             question_input, answer_input = decode_file(question_file), decode_file(answer_file)
                             mode = "paired" if question_input and answer_input else "question_only" if question_input else "answer_only"
+                            entry_mode = body.get("entryMode", "exam")
+                            if entry_mode not in ("exam", "content"):
+                                raise ValueError("录入模式无效")
+                            content_mode = entry_mode == "content"
+                            if content_mode:
+                                if not question_input or answer_input:
+                                    raise ValueError("资料录题只上传题目PDF，不接受答案卷")
+                                if question_input[1] != ".pdf":
+                                    raise ValueError("资料录题目前支持PDF")
+                                mode = "content_only"
                             filename, ext = (question_input or answer_input)[:2]
                             batch_name = body.get("batchName", Path(filename).stem)
                             if not isinstance(batch_name, str) or not 1 <= len(batch_name.strip()) <= 120:
@@ -766,6 +806,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             is_exam = body.get("createExamBatch", True)
                             if not isinstance(is_exam, bool):
                                 raise ValueError("考试批次选项无效")
+                            if content_mode:
+                                is_exam = False
                             if not is_exam and not question_input:
                                 raise ValueError("普通题库资料需要题目文件")
                             source_label = body.get("sourceLabel") or source_from_filename(filename)
@@ -792,7 +834,13 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                     answer_original.write_bytes(answer_input[2])
                                     answer_drafts = extract(answer_original, answer_folder)
                                     shutil.copyfile(answer_original, folder / ("answer-original" + answer_input[1]))
-                                drafts = prepare_drafts(question_drafts, answer_drafts, folder, upload_id, mode)
+                                drafts = prepare_drafts(question_drafts, answer_drafts, folder, upload_id, "question_only" if content_mode else mode)
+                                if content_mode:
+                                    for draft in drafts:
+                                        draft["mode"] = mode
+                                        draft["warnings"] = [w for w in draft.get("warnings", []) if "题号重复" not in w]
+                                if content_mode and not drafts and list(folder.glob("page-*.png")):
+                                    drafts = [{"number":1,"page":1,"rawText":"","stemHtml":"","figureHtml":"","answerHtml":"","analysisHtml":"","topic":"组合","difficulty":"中档","image":"page-001.png","warnings":[],"mode":mode}]
                                 if not drafts:
                                     raise ValueError("没有提取到可读题目，请检查文件")
                             except Exception as error:
@@ -1026,14 +1074,22 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
                             if not upload:
                                 return self.respond(404, {"error": "上传记录不存在"})
-                            batch_name = body.get("batchName")
-                            if not isinstance(batch_name, str) or not 1 <= len(batch_name.strip()) <= 120:
-                                raise ValueError("试卷批次名称须为 1 至 120 个字符")
-                            batch_name = batch_name.strip()
-                            db.execute("UPDATE uploads SET batch_name=? WHERE id=?", (batch_name, upload_id))
-                            db.execute("UPDATE batches SET title=? WHERE id=?", (batch_name, upload_id))
+                            if not any(key in body for key in ('batchName', 'pdfFilename', 'pdfTitle')):
+                                raise ValueError('请提供批次名称或 PDF 设置')
+                            settings = pdf_options(upload, body)
+                            if 'batchName' in body:
+                                batch_name = body['batchName']
+                                if not isinstance(batch_name, str) or not 1 <= len(batch_name.strip()) <= 120:
+                                    raise ValueError("试卷批次名称须为 1 至 120 个字符")
+                                batch_name = batch_name.strip()
+                                db.execute("UPDATE uploads SET batch_name=? WHERE id=?", (batch_name, upload_id))
+                                db.execute("UPDATE batches SET title=? WHERE id=?", (batch_name, upload_id))
+                            if any(key in body for key in ('pdfFilename', 'pdfTitle')):
+                                save_pdf_options(db, upload_id, settings)
+                                if settings != pdf_options(upload) and (ROOT/'data/uploads'/upload_id/'answer-and-analysis.pdf').is_file():
+                                    db.execute("UPDATE uploads SET pdf_status='设置已修改，请重新生成 PDF' WHERE id=?", (upload_id,))
                             db.commit()
-                            return self.respond(200, dict(db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()))
+                            return self.respond(200, {**dict(db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()), 'pdfOptions': settings})
                         if path.startswith("/api/users/"):
                             username = unquote(path[len("/api/users/"):])
                             user = db.execute("SELECT * FROM users WHERE username=? AND role='teacher'", (username,)).fetchone()

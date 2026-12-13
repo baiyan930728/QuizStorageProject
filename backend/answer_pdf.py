@@ -51,7 +51,7 @@ def _figure(draft: dict, folder: Path) -> str:
     return f'<img class="figure" src="data:{media};base64,{encoded}" alt="题图">'
 
 
-def build_html(title: str, source: str, drafts: list[dict], folder: Path) -> str:
+def build_html(title: str, source: str, drafts: list[dict], folder: Path, *, heading: str | None = None) -> str:
     articles = []
     previous_section = ''
     sections = source_sections(folder) if any(not d.get('section') for d in drafts) else {}
@@ -79,7 +79,7 @@ def build_html(title: str, source: str, drafts: list[dict], folder: Path) -> str
         )
     if not articles:
         raise ValueError("本批没有可导出的题目")
-    heading = title if title.endswith('答案与解析') else title+'答案与解析'
+    heading = heading if heading is not None else title if title.endswith('答案与解析') else title+'答案与解析'
     return ("<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'><style>"+template_css()
             +"</style></head><body><h1>"+html.escape(heading)+"</h1>"+''.join(articles)
             +"<script>function keepShortQuestions(){for(const a of document.querySelectorAll('article')){"
@@ -88,9 +88,9 @@ def build_html(title: str, source: str, drafts: list[dict], folder: Path) -> str
              "document.fonts.ready.then(keepShortQuestions);</script></body></html>")
 
 
-def generate(title: str, source: str, drafts: list[dict], folder: Path) -> Path:
+def generate(title: str, source: str, drafts: list[dict], folder: Path, *, heading: str | None = None) -> Path:
     browsers = browser_executables()[:2]
-    html_text = build_html(title, source, drafts, folder)
+    html_text = build_html(title, source, drafts, folder, heading=heading)
     output = folder / "answer-and-analysis.pdf"
     with tempfile.TemporaryDirectory(dir=folder, ignore_cleanup_errors=True) as temp:
         work = Path(temp)
@@ -118,7 +118,7 @@ def generate(title: str, source: str, drafts: list[dict], folder: Path) -> Path:
                         error = '生成的 PDF 为空'
                         continue
                 imposed_pdf = work / 'two-up.pdf'
-                impose(target_pdf, imposed_pdf, title)
+                impose(target_pdf, imposed_pdf, heading if heading is not None else title, exact_title=heading is not None)
                 imposed_pdf.replace(output)
                 return output
             except subprocess.TimeoutExpired as exc:

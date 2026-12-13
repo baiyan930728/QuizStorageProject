@@ -4,6 +4,7 @@ window.questionSolution = function(answer, analysis, tags, original) {
 };
 window.refreshQuestionSolutions = function(root=document) {
   root.querySelectorAll('.analysis-row').forEach(row=>{
+    if(row.dataset.lazy==='true')return; // The paged bank loads this analysis on demand.
     const body=row.querySelector('.analysis-content'), button=row.querySelector('.analysis-toggle');
     const placeholder=row.querySelector('.analysis-placeholder');
     const wasCollapsed=row.classList.contains('analysis-collapsed');

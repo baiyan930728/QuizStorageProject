@@ -10,6 +10,7 @@ import subprocess
 import time
 
 import page_cache
+import codex_cli
 from task_pool import completed_tasks, worker_count, terminate_process
 from datetime import datetime, timezone
 from pathlib import Path
@@ -56,31 +57,31 @@ def prompt(page: int, ocr: str) -> str:
     )
 
 
-def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process_callback=None) -> list[dict]:
+def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process_callback=None, *, content_mode=False) -> list[dict]:
     work_folder = work_folder.resolve()
     result_file = work_folder / f"page-transcription-{page:03}.json"
     started = time.monotonic()
-    request_prompt = prompt(page, ocr)
+    from content_intake import prompt as content_prompt, parse as content_parse
+    parser = content_parse if content_mode else parse_page
+    request_prompt = content_prompt(page, ocr) if content_mode else prompt(page, ocr)
     cache_file = work_folder / f"page-transcription-{page:03}.cache.json"
     key = page_cache.fingerprint(page_image, request_prompt, SCHEMA)
     data = page_cache.load(cache_file, key)
     cache_hit = data is not None
     if cache_hit:
         try:
-            parse_page(data)
+            parser(data)
         except (ValueError, TypeError, AttributeError):
             data, cache_hit = None, False
     if not cache_hit:
-        codex = shutil.which("codex")
-        if not codex:
-            raise RuntimeError("未安装 Codex CLI")
+        codex = codex_cli.require()
         result_file.unlink(missing_ok=True)
         command = [codex, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                    "-c", 'model_reasoning_effort="high"', "--sandbox", "read-only", "--skip-git-repo-check",
                    "-C", str(work_folder), "--output-schema", str(SCHEMA), "--output-last-message", str(result_file),
                    "--image", str(page_image.resolve()), "-"]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        process = codex_cli.popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, encoding="utf-8", errors="replace", cwd=work_folder, creationflags=flags)
         if process_callback:
             process_callback(process)
@@ -96,7 +97,7 @@ def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process
         if process.returncode or not result_file.is_file():
             raise RuntimeError("逐页切题失败：" + re.sub(r"\s+", " ", log[-600:])[:300])
         data = json.loads(result_file.read_text(encoding="utf-8"))
-    output = parse_page(data)
+    output = parser(data)
     page_cache.save(cache_file, key, data)
     if cache_hit:
         result_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
@@ -293,6 +294,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
     with database(db_path) as db:
         upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
         old_rows = db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,)).fetchall()
+    content_mode = upload["mode"] == "content_only"
     if upload["file_ext"] == ".docx":
         return 0  # An extracted embedded picture is not the whole Word page.
     if any(r["status"] == "已入库" or json.loads(r["data_json"]).get("reviewed") for r in old_rows):
@@ -300,7 +302,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
     old_data = [json.loads(r["data_json"]) for r in old_rows]
     if old_data and all(d.get("transcriptionVersion") == 1 for d in old_data):
         from labelled_figures import repair_upload
-        repair_upload(db_path, upload_id)
+        if not content_mode:
+            repair_upload(db_path, upload_id)
         return len(old_data)
     references = {d["number"]: d for d in old_data if d.get("answerMatchStatus") == "按题号配对"
                   and sum(x['number']==d['number'] for x in old_data)==1}
@@ -316,12 +319,17 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
         page_number, image = item
         ocr = "\n".join(d.get("rawText", "") for d in old_data if d.get("page") == page_number)
         with call_gate if call_gate is not None else nullcontext():
+            if content_mode:
+                return transcribe(image, ocr, page_number, work, process_callback, content_mode=True)
             return transcribe(image, ocr, page_number, work, process_callback)
 
     def assemble_page(page_number, image, questions):
         nonlocal current_section
         expanded = []
         for item in questions:
+            if content_mode:
+                expanded.append(item)
+                continue
             independent = (item['number']==0 and not item.get('unnumbered') and new_data and new_data[-1].get('subNumber')
                            and not new_data[-1].get('parentNumber') and not item.get('continuationNumber'))
             expanded.extend(layout.split_calculation_continuation(item,page_number) if independent else [layout.tag(item,page_number)])
@@ -440,7 +448,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
     if not new_data:
         raise ValueError("逐页识别没有得到可录入题目")
     from labelled_figures import attach_figures
-    attach_figures(new_data, folder, upload_id)
+    if not content_mode:
+        attach_figures(new_data, folder, upload_id)
     for draft in new_data:
         if '如图' in draft['stemHtml'] and not draft['figureHtml'] and '<img' not in draft['stemHtml'] and '<table' not in draft['stemHtml']:
             draft['warnings'].append('题干引用图形，但尚未提取题图；请展开原卷核对是否跨页漏图，暂勿直接入库')

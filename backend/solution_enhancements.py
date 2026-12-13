@@ -67,6 +67,7 @@ def prompt_guidance(drafts):
                    '线段图表达份数或数量比例时应按比绘制；若不按比例，caption必须注明示意图非按比例绘制。'
                    'constraints列出所用共线collinear、平行parallel、垂直perpendicular、等长equalLength、中点midpoint关系；'
                    '共线/中点用3个点ID（中点为第三个），其余用4个点ID表示两线段。'
+                   '解析若新设点名、取中点、作辅助线或用新增交点推理，必须尽可能在同次输出的辅助图标出这些点和线，点名与文字一致；不能只在文字设点而图中缺失。'
                    '几何点和必要的长度、单位、方向必须标清。只画一幅，最多24点40线；复杂到无法可靠表达就返回null并在notes提示人工补图，不延长求解。')
     else:
         policy += ('本题为纯计算，不需要辅助图，analysisDiagram必须为null。' if pure_calculation

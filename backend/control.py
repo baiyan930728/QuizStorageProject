@@ -14,6 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+from codex_cli import resolve as find_codex_cli
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
@@ -22,24 +23,6 @@ CONTROL = DATA / "server-control.json"
 LOG = DATA / "server.log"
 PORT = 8080
 BASE = f"http://127.0.0.1:{PORT}"
-
-
-def find_codex_cli() -> str | None:
-    command = shutil.which("codex")
-    if command:
-        return command
-    if sys.platform != "win32":
-        return None
-    try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command",
-             "(Get-AppxPackage -Name OpenAI.Codex | Select-Object -First 1 -ExpandProperty InstallLocation)"],
-            capture_output=True, text=True, timeout=8, check=False)
-        location = result.stdout.strip()
-        candidate = Path(location) / "app" / "resources" / "codex.exe"
-        return str(candidate) if location and candidate.is_file() else None
-    except (OSError, subprocess.TimeoutExpired):
-        return None
 
 
 def healthy() -> bool:
