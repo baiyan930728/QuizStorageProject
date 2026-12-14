@@ -64,7 +64,7 @@ def clean_question(item):
     cleaned = prefix + body
     out = dict(item)
     out['stemHtml'] = cleaned
-    out.setdefault('originalQuestionLabel', match[0].strip().strip('：:、.．。').strip())
+    out['originalQuestionLabel'] = match[0].strip().strip('：:、.．。').strip()
     return out
 
 
@@ -73,7 +73,7 @@ def prompt(page, ocr):
     return (
         '你正在从小学数学教材、讲义或题目资料逐页录题，不是在整理一张连续编号试卷。'
         '以附件页面为准，OCR仅辅助。按完整题意和阅读顺序分别提取每一道独立例题、练习题或无编号题。'
-        '每讲、每节及例题/练习的编号可重复或不连续，不要求题号。所有独立题目的number、parentNumber、subNumber均填0；'
+        '每讲、每节及例题/练习的编号可重复或不连续，不要求题号。仅将清晰可见的独立题印刷数字题号（如3、至20、）照录到number，题干不重复写该题号；无编号、模糊或例题/练习栏目编号填0，禁止自行按顺序补号。parentNumber、subNumber均填0；'
         '“例题1”“练习1”等外层栏目编号只记录在section中，不写入stemHtml；'
         '题内（1）（2）等相关小问编号必须保留。section保留可见的完整讲次、节标题与例题/练习环节，未见标题留空，不猜造。'
         '同一道题的相关小问保留在一起，互不依赖的题各自提取；题目跨页不能因没有题号而拆成新题。'
@@ -107,4 +107,20 @@ def parse(data):
             ('continuationHtml', 'continuationBox', 'continuationFigureBox')):
         # Empty/non-question pages are valid here, never in the exam path.
         return []
-    return [clean_question({**item, 'mode': MODE}) for item in parse_page(normalized)]
+    from paper_structure import printed_label
+    items = parse_page(normalized)
+    # Keep the optional printed number out of identity, continuity and answer matching.
+    for item, raw in zip(items[len(items)-len(data['questions']):], data['questions']):
+        if raw.get('number'):
+            item['originalQuestionLabel'] = str(raw['number'])
+            item['stemHtml'] = re.sub(r'^(\s*<p>)\s*'+str(raw['number'])+r'(?:、|[.．](?!\d))\s*',
+                                      r'\1', item['stemHtml'], count=1)
+        else:
+            label = re.search(r'(?:例题|练习题?|习题|例)\s*[0-9０-９一二三四五六七八九十百]+(?=[】\]]?[：:]?$)', raw.get('section',''))
+            if label:
+                item['originalQuestionLabel'] = label[0]
+    result = [clean_question({**item, 'mode': MODE}) for item in items]
+    for item in result:
+        if item.get('originalQuestionLabel'):
+            item['printedLabel'] = printed_label(item)
+    return result

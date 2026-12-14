@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import basket
 import base64
 import binascii
 import mimetypes
@@ -153,6 +154,7 @@ def initialize(db: sqlite3.Connection) -> None:
     );
     PRAGMA user_version=3;
     """)
+    basket.initialize(db)
     initialize_codex(db)
     from import_tag_reference import initialize as initialize_tag_reference
     initialize_tag_reference(db)
@@ -171,6 +173,8 @@ def initialize(db: sqlite3.Connection) -> None:
                                ("pdf_status", "TEXT NOT NULL DEFAULT ''"),
                                ("pdf_filename", "TEXT NOT NULL DEFAULT ''"),
                                ("pdf_title", "TEXT NOT NULL DEFAULT ''"),
+                               ("pdf_numbering", "TEXT NOT NULL DEFAULT ''"),
+                               ("pdf_start", "INTEGER NOT NULL DEFAULT 1"),
                                ("client_request_id", "TEXT")):
         if column not in upload_columns:
             db.execute(f"ALTER TABLE uploads ADD COLUMN {column} {definition}")
@@ -548,6 +552,9 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     draft_id = unquote(url.path[len("/api/drafts/"):])
                     row = db.execute("SELECT * FROM drafts WHERE id=?", (draft_id,)).fetchone()
                     return self.respond(200, draft_record(row)) if row else self.respond(404, {"error": "草稿不存在"})
+                if url.path == "/api/basket":
+                    db.execute("BEGIN")
+                    return self.respond(200, basket.read(db, actor['username']))
                 if url.path == "/api/tags":
                     return self.respond(200, tag_tree(db))
                 if url.path == "/api/source-labels":
@@ -640,6 +647,41 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             path = urlparse(self.path).path
+            if path in ("/api/basket", "/api/basket/preview", "/api/basket/docx"):
+                try:
+                    with database(db_path) as db:
+                        actor = self.authenticate(db)
+                        if not actor:
+                            return self.respond(401, {"error": "请先登录"})
+                        if not self.csrf_ok():
+                            return self.respond(403, {"error": "CSRF 校验失败"})
+                        body = self.body_json()
+                        if path == "/api/basket":
+                            result = basket.save(db, actor['username'], body)
+                            db.commit()
+                            return self.respond(200, result)
+                        db.execute("BEGIN")
+                        state = basket.read(db, actor['username'], full=True)
+                        basket.check_revision(state, body)
+                    # Do not hold a SQLite transaction or write an upload asset while rendering.
+                    result = basket.export(state, ROOT, path.rsplit('/', 1)[1])
+                except basket.Conflict as error:
+                    return self.respond(409, {"error": str(error)})
+                except (ValueError, RuntimeError) as error:
+                    return self.respond(400, {"error": str(error)})
+                except Exception as error:
+                    self.log_error("Worksheet export: %r", error)
+                    return self.respond(500, {"error": "资料排版失败，请检查题图和公式或查看服务日志"})
+                if path.endswith('/docx'):
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+                    self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + quote(state['title']+'.docx', safe=''))
+                    self.send_header('Content-Length', str(len(result)))
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(result)
+                    return
+                return self.respond(200, result)
             if path == "/api/login":
                 try:
                     body = self.body_json()
@@ -737,7 +779,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             if any(not draft.get("reviewed") for draft in drafts):
                                 raise ValueError("请先审核本批全部题目，再生成配套答案 PDF")
                             folder = ROOT / "data" / "uploads" / upload_id
-                            generate(settings['pdfTitle'], upload["source_label"], drafts, folder, heading=settings['pdfTitle'])
+                            generate(settings['pdfTitle'], upload["source_label"], drafts, folder, heading=settings['pdfTitle'], numbering=settings['pdfNumbering'], start=settings['pdfStart'])
                             save_pdf_options(db, upload_id, settings)
                             db.execute("UPDATE uploads SET pdf_status='已生成' WHERE id=?", (upload_id,))
                             db.commit()
@@ -1074,7 +1116,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
                             if not upload:
                                 return self.respond(404, {"error": "上传记录不存在"})
-                            if not any(key in body for key in ('batchName', 'pdfFilename', 'pdfTitle')):
+                            if not any(key in body for key in ('batchName', 'pdfFilename', 'pdfTitle', 'pdfNumbering', 'pdfStart')):
                                 raise ValueError('请提供批次名称或 PDF 设置')
                             settings = pdf_options(upload, body)
                             if 'batchName' in body:
@@ -1084,7 +1126,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                 batch_name = batch_name.strip()
                                 db.execute("UPDATE uploads SET batch_name=? WHERE id=?", (batch_name, upload_id))
                                 db.execute("UPDATE batches SET title=? WHERE id=?", (batch_name, upload_id))
-                            if any(key in body for key in ('pdfFilename', 'pdfTitle')):
+                            if any(key in body for key in ('pdfFilename', 'pdfTitle', 'pdfNumbering', 'pdfStart')):
                                 save_pdf_options(db, upload_id, settings)
                                 if settings != pdf_options(upload) and (ROOT/'data/uploads'/upload_id/'answer-and-analysis.pdf').is_file():
                                     db.execute("UPDATE uploads SET pdf_status='设置已修改，请重新生成 PDF' WHERE id=?", (upload_id,))

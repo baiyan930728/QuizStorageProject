@@ -385,7 +385,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             reference = references.get(number, {}) if not fields['subNumber'] else {}
             answer_crop_url = ""
             warnings = []
-            if item.get('unnumbered'):
+            if item.get('unnumbered') and not item.get('originalQuestionLabel'):
                 warnings.append('原卷无印刷题号，按阅读顺序分配内部序号；请核对题目边界')
             if item["confidence"] != "high":
                 warnings.append("逐页识别需对照原卷核对：" + item["notes"][:120])

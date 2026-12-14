@@ -27,9 +27,18 @@ def options(upload, changes=None):
         if len(value) > maximum:
             raise ValueError(f'PDF {"文件名" if key == "pdfFilename" else "首行标题"}最多 {maximum} 个字符')
         values[key] = value
+    default = 'none' if upload.get('mode') == 'content_only' else 'original'
+    numbering = changes.get('pdfNumbering', upload.get('pdf_numbering') or default)
+    if numbering not in ('none', 'original', 'sequence'):
+        raise ValueError('PDF 题号选项无效')
+    values['pdfNumbering'] = numbering
+    start = changes.get('pdfStart', upload.get('pdf_start', 1))
+    if type(start) is not int or not 1 <= start <= 9999:
+        raise ValueError('起始题号须为 1 至 9999 的整数')
+    values['pdfStart'] = start
     return values
 
 
 def save(db, upload_id, values):
-    db.execute('UPDATE uploads SET pdf_filename=?,pdf_title=? WHERE id=?',
-               (values['pdfFilename'], values['pdfTitle'], upload_id))
+    db.execute('UPDATE uploads SET pdf_filename=?,pdf_title=?,pdf_numbering=?,pdf_start=? WHERE id=?',
+               (values['pdfFilename'], values['pdfTitle'], values['pdfNumbering'], values['pdfStart'], upload_id))

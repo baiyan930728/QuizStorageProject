@@ -9,11 +9,11 @@ from pdf_naming import options
 class PdfNamingTest(unittest.TestCase):
     def test_defaults_are_based_on_uploaded_filename_and_overrides_are_independent(self):
         upload={'filename':'练习卷.pdf','batch_name':'完全不同的考试批次'}
-        self.assertEqual(options(upload),{'pdfFilename':'练习卷解析.pdf','pdfTitle':'练习卷答案与解析'})
+        self.assertEqual(options(upload),{'pdfFilename':'练习卷解析.pdf','pdfTitle':'练习卷答案与解析','pdfNumbering':'original','pdfStart':1})
         self.assertEqual(options(upload,{'pdfFilename':'下载版本.PDF'})['pdfFilename'],'下载版本.PDF')
         self.assertEqual(options(upload,{'pdfTitle':'自选标题'})['pdfFilename'],'练习卷解析.pdf')
         self.assertEqual(options({'filename':'练习卷答案与解析.pdf'})['pdfTitle'],'练习卷答案与解析')
-        for changes in ({'pdfFilename':None},{'pdfTitle':123},{'pdfTitle':'x\ny'},
+        for changes in ({'pdfStart':0},{'pdfStart':True},{'pdfNumbering':'unknown'},{'pdfFilename':None},{'pdfTitle':123},{'pdfTitle':'x\ny'},
                         {'pdfFilename':'x/y'},{'pdfFilename':'x\\y'},{'pdfFilename':'x'*180},
                         {'pdfTitle':'字'*201}):
             with self.subTest(changes=changes),self.assertRaises(ValueError):options(upload,changes)

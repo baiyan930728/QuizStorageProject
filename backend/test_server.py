@@ -288,9 +288,9 @@ class ServerTest(unittest.TestCase):
             draft={**self.sample(1),'reviewed':True}
             db.execute("INSERT INTO drafts VALUES (?,?,1,1,'待审核',?,'now')",(uid+'-001',uid,json.dumps(draft)))
         path='/api/uploads/'+uid
-        defaults={'pdfFilename':'原卷解析.pdf','pdfTitle':'原卷答案与解析'}
+        defaults={'pdfFilename':'原卷解析.pdf','pdfTitle':'原卷答案与解析','pdfNumbering':'original','pdfStart':1}
         self.assertEqual(self.call('/api/uploads')[1][0]['pdfOptions'], defaults)
-        values={'pdfFilename':'教师自选版本','pdfTitle':'熊家数学讲评'}
+        values={'pdfFilename':'教师自选版本','pdfTitle':'熊家数学讲评','pdfNumbering':'sequence','pdfStart':3}
         self.assertEqual(self.call(path,'PATCH',values,user='teacher')[0],403)
         self.assertEqual(self.call(path,'PATCH',{'pdfFilename':'bad\r\nname'})[0],400)
         self.assertEqual(self.call(path,'PATCH',{'pdfFilename':'../x.pdf'})[0],400)
@@ -306,6 +306,8 @@ class ServerTest(unittest.TestCase):
             result=self.call(path+'/answer-pdf','POST')[1]
             self.assertEqual(result['pdfFilename'],expected['pdfFilename'])
             self.assertEqual(generate.call_args.kwargs['heading'],values['pdfTitle'])
+            self.assertEqual(generate.call_args.kwargs['numbering'],'sequence')
+            self.assertEqual(generate.call_args.kwargs['start'],3)
             req=Request(f'http://127.0.0.1:{self.server.server_port}'+result['url'],headers={
                 'Authorization':'Basic '+base64.b64encode(b'teacher:teacher-password-123').decode()})
             with urlopen(req) as response:
@@ -318,7 +320,7 @@ class ServerTest(unittest.TestCase):
             result=self.call(path+'/answer-pdf','POST',custom)[1]
             self.assertEqual(result['pdfTitle'],custom['pdfTitle'])
             self.assertEqual(generate.call_args.kwargs['heading'],custom['pdfTitle'])
-        reset=self.call(path,'PATCH',{'pdfFilename':'','pdfTitle':''})[1]
+        reset=self.call(path,'PATCH',{'pdfFilename':'','pdfTitle':'','pdfNumbering':'original','pdfStart':1})[1]
         self.assertEqual(reset['pdfOptions'],defaults)
 
     def setUp(self):
@@ -359,6 +361,18 @@ class ServerTest(unittest.TestCase):
                 "source": "YW", "topic": "应用题", "difficulty": "中档", "stemHtml": "题干",
                 "figureHtml": "", "answerHtml": "<math><mn>42</mn></math>",
                 "analysisHtml": "解析", "handwrittenMethod": "算术法", "verification": "复核通过"}
+
+    def test_teacher_can_manage_only_own_basket(self):
+        self.call('/api/batches/import','POST',{'questions':[self.sample(1)]})
+        self.assertEqual(self.call('/api/basket',user=None)[0],401)
+        state=self.call('/api/basket',user='teacher')[1]
+        state.update(owner='admin',items=[dict(id='YW-2-1',studentLines=4,teacherLines=0)])
+        self.assertEqual(self.call('/api/basket','POST',state,user='teacher')[0],200)
+        self.assertEqual(self.call('/api/basket','POST',state,user='teacher')[0],409)
+        self.assertFalse(self.call('/api/basket')[1]['items'])
+        self.assertEqual(self.call('/api/basket',user='teacher')[1]['items'][0]['studentLines'],4)
+        self.assertEqual(self.call('/api/basket/preview','POST',{'revision':0},user='teacher')[0],409)
+        self.assertEqual(self.call('/api/basket/docx','POST',{'revision':0})[0],400)
 
     def test_batch_dedup_edit_and_history(self):
         self.assertEqual(self.call("/api/questions", user=None)[0], 401)

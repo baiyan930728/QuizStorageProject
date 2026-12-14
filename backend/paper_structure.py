@@ -31,6 +31,11 @@ def printed_label(item):
     n = item.get('printedNumber', item.get('number'))
     section = item.get('section', '')
     parent, sub = item.get('parentNumber', 0), item.get('subNumber', 0)
+    if item.get('unnumbered') and item.get('originalQuestionLabel'):
+        raw = str(item['originalQuestionLabel'])
+        if section.endswith(raw):
+            return section
+        return (section+' · ' if section else '') + (f'第{raw}题' if raw.isdecimal() else raw)
     label = ('无印刷题号' if item.get('unnumbered') else
              f'第{parent}题（{sub}）' if parent and sub else f'（{sub}）' if sub else f'第{n}题')
     return (section + ' · ' if section else '') + label

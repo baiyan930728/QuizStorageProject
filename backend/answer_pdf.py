@@ -51,27 +51,35 @@ def _figure(draft: dict, folder: Path) -> str:
     return f'<img class="figure" src="data:{media};base64,{encoded}" alt="题图">'
 
 
-def build_html(title: str, source: str, drafts: list[dict], folder: Path, *, heading: str | None = None) -> str:
+def build_html(title: str, source: str, drafts: list[dict], folder: Path, *, heading: str | None = None, numbering="original", start=1) -> str:
     articles = []
     previous_section = ''
     sections = source_sections(folder) if any(not d.get('section') for d in drafts) else {}
-    for draft in sorted(drafts, key=lambda item: item["number"]):
+    for index, draft in enumerate(sorted(drafts, key=lambda item: item["number"]), 1):
         if not all(isinstance(draft.get(key), str) and draft[key].strip()
                    for key in ("stemHtml", "answerHtml", "analysisHtml")):
             raise ValueError(f"第 {draft['number']} 题缺少题干、答案或解析，请先补全")
         number = int(draft["number"])
         section = (draft.get('section') or sections.get(draft.get('printedNumber') or number,'')).strip()
+        if draft.get('mode') == 'content_only':
+            section = re.sub(r'[\s·/｜-]*[【\[]?(?:例题|练习题?|习题|例)\s*[0-9０-９一二三四五六七八九十百]+[】\]]?[：:]?$', '', section)
         if section and section != previous_section:
             articles.append('<h2 class="section">'+html.escape(section)+'</h2>')
             previous_section = section
         if draft.get('unnumbered'):
-            label = '题目：'
+            saved = str(draft.get('originalQuestionLabel') or '')
+            label = saved+'、' if saved else ''
         elif draft.get('subNumber'):
             label = (str(draft['parentNumber']) if draft.get('parentNumber') else '')+'（'+str(draft['subNumber'])+'）'
         else:
             label = str(draft.get('printedNumber') or number)+'、'
         stem = safe_markup(draft['stemHtml'])
-        stem = re.sub(r'^(\s*<p>)\s*'+re.escape(label),r'\1',stem,count=1)
+        if label:
+            stem = re.sub(r'^(\s*<p>)\s*'+re.escape(label),r'\1',stem,count=1)
+        if numbering == 'none':
+            label = ''
+        elif numbering == 'sequence':
+            label = f'{index + start - 1}. '
         articles.append(
             f'<article><div class="stem"><span class="question-number">{html.escape(label)}</span>{typography(stem)}'
             f'{_figure(draft, folder)}</div><div class="answer"><span class="label">答案：</span>{typography(safe_markup(draft["answerHtml"]))}</div>'
@@ -88,41 +96,47 @@ def build_html(title: str, source: str, drafts: list[dict], folder: Path, *, hea
              "document.fonts.ready.then(keepShortQuestions);</script></body></html>")
 
 
-def generate(title: str, source: str, drafts: list[dict], folder: Path, *, heading: str | None = None) -> Path:
-    browsers = browser_executables()[:2]
-    html_text = build_html(title, source, drafts, folder, heading=heading)
+def generate(title: str, source: str, drafts: list[dict], folder: Path, *, heading: str | None = None, numbering="original", start=1) -> Path:
+    html_text = build_html(title, source, drafts, folder, heading=heading, numbering=numbering, start=start)
     output = folder / "answer-and-analysis.pdf"
     with tempfile.TemporaryDirectory(dir=folder, ignore_cleanup_errors=True) as temp:
         work = Path(temp)
-        source_html = work / "answer.html"
-        target_pdf = work / "answer.pdf"
-        source_html.write_text(html_text, encoding="utf-8")
-        deadline = time.monotonic() + 120
-        error = '浏览器没有输出 PDF'
-        for index, browser in enumerate(browsers):
-            target_pdf.unlink(missing_ok=True)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            command = [browser, "--headless=new", "--disable-gpu", "--no-first-run",
-                       "--disable-extensions", f"--user-data-dir={work / ('browser-profile-' + str(index))}",
-                       f"--print-to-pdf={target_pdf}", "--no-pdf-header-footer", source_html.as_uri()]
-            try:
-                result = subprocess.run(command, capture_output=True, timeout=remaining,
-                                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                if result.returncode != 0 or not target_pdf.is_file():
-                    error = result.stderr.decode('utf-8','replace')[-250:] or '浏览器没有输出 PDF'
+        target_pdf = print_html(html_text, work)
+        imposed_pdf = work / 'two-up.pdf'
+        impose(target_pdf, imposed_pdf, heading if heading is not None else title, exact_title=heading is not None)
+        imposed_pdf.replace(output)
+        return output
+
+
+def print_html(html_text: str, work: Path, *, require_text=True) -> Path:
+    """Render logical pages in a caller-owned, isolated temporary directory."""
+    browsers = browser_executables()[:2]
+    source_html = work / "answer.html"
+    target_pdf = work / "answer.pdf"
+    source_html.write_text(html_text, encoding="utf-8")
+    deadline = time.monotonic() + 120
+    error = '浏览器没有输出 PDF'
+    for index, browser in enumerate(browsers):
+        target_pdf.unlink(missing_ok=True)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        command = [browser, "--headless=new", "--disable-gpu", "--no-first-run",
+                   "--disable-extensions", f"--user-data-dir={work / ('browser-profile-' + str(index))}",
+                   f"--print-to-pdf={target_pdf}", "--no-pdf-header-footer", source_html.as_uri()]
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=remaining,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            if result.returncode != 0 or not target_pdf.is_file():
+                error = result.stderr.decode('utf-8','replace')[-250:] or '浏览器没有输出 PDF'
+                continue
+            with pymupdf.open(target_pdf) as document:
+                if not document.page_count or (require_text and not document[0].get_text().strip()):
+                    error = '生成的 PDF 为空'
                     continue
-                with pymupdf.open(target_pdf) as document:
-                    if not document.page_count or not document[0].get_text().strip():
-                        error = '生成的 PDF 为空'
-                        continue
-                imposed_pdf = work / 'two-up.pdf'
-                impose(target_pdf, imposed_pdf, heading if heading is not None else title, exact_title=heading is not None)
-                imposed_pdf.replace(output)
-                return output
-            except subprocess.TimeoutExpired as exc:
-                raise RuntimeError('本地 PDF 排版超过120秒，请稍后重试') from exc
-            except (OSError, RuntimeError) as exc:
-                error = str(exc)[-250:]
-        raise RuntimeError('浏览器生成 PDF 失败：' + error)
+            return target_pdf
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError('本地 PDF 排版超过120秒，请稍后重试') from exc
+        except (OSError, RuntimeError) as exc:
+            error = str(exc)[-250:]
+    raise RuntimeError('浏览器生成 PDF 失败：' + error)

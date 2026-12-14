@@ -431,7 +431,7 @@ def generate_optional_pdf(db_path: Path, upload_id: str, folder: Path) -> None:
         db.execute("UPDATE uploads SET pdf_status='正在生成待审核版' WHERE id=?", (upload_id,))
     try:
         settings = pdf_options(upload)
-        generate(settings['pdfTitle'], upload["source_label"], drafts, folder, heading=settings['pdfTitle'])
+        generate(settings['pdfTitle'], upload["source_label"], drafts, folder, heading=settings['pdfTitle'], numbering=settings['pdfNumbering'], start=settings['pdfStart'])
         state = "已生成待审核版"
     except Exception as error:
         state = "PDF 未生成：" + str(error)[:180]
