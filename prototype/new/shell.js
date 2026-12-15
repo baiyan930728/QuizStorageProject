@@ -15,7 +15,7 @@
   main.classList.add('new-main');
   const aside = document.createElement('aside');
   aside.className = 'new-sidebar';
-  aside.innerHTML = `<a class="new-brand" href="/new/"><span class="new-mark" aria-hidden="true">熊</span><span>熊家学情<small>教师工作空间</small></span></a><div class="new-nav-label">工作空间</div><nav aria-label="新版主导航"><a class="${page === 'index' ? 'selected' : ''}" ${page === 'index' ? 'aria-current="page"' : ''} href="/new/">${icon('bank')}<span>真题题库</span></a><a class="${page === 'upload' ? 'selected' : ''}" ${page === 'upload' ? 'aria-current="page"' : ''} href="/new/upload.html">${icon('upload')}<span>资料上传</span></a><a id="newAdminNav" class="${page === 'users' ? 'selected' : ''}" ${page === 'users' ? 'aria-current="page"' : ''} href="/new/users.html" hidden>${icon('users')}<span>权限管理</span></a></nav><div class="new-sidebar-bottom"><span class="new-edition">熊家学情 · 新版</span><a href="/题库管理.html">${icon('arrow')}<span>返回经典版</span></a></div>`;
+  aside.innerHTML = `<a class="new-brand" href="/new/"><span class="new-mark" aria-hidden="true">熊</span><span>熊家学情<small>教师工作空间</small></span></a><div class="new-nav-label">工作空间</div><nav aria-label="新版主导航"><a class="${page === 'index' ? 'selected' : ''}" ${page === 'index' ? 'aria-current="page"' : ''} href="/new/">${icon('bank')}<span>真题题库</span></a><a class="${page === 'upload' ? 'selected' : ''}" ${page === 'upload' ? 'aria-current="page"' : ''} href="/new/upload.html">${icon('upload')}<span>资料上传</span></a><a id="newTeachNav" href="/teaching.html?new=1" hidden>${icon('bank')}<span>AI 教研中心</span></a><a id="newAdminNav" class="${page === 'users' ? 'selected' : ''}" ${page === 'users' ? 'aria-current="page"' : ''} href="/new/users.html" hidden>${icon('users')}<span>权限管理</span></a></nav><div class="new-sidebar-bottom"><span class="new-edition">熊家学情 · 新版</span><a href="/题库管理.html">${icon('arrow')}<span>返回经典版</span></a></div>`;
   document.body.prepend(aside);
   aside.querySelectorAll('a').forEach(link => {
     link.setAttribute('aria-label', link.textContent.trim());
@@ -71,6 +71,7 @@
   fetch('/api/me', {credentials: 'same-origin'}).then(r => r.ok ? r.json() : null).then(me => {
     if (!me) return;
     document.getElementById('newSession').textContent = `${me.username} · ${me.role === 'admin' ? '管理员' : '教师'}`;
+    document.getElementById('newTeachNav').hidden = me.role !== 'admin';
     document.getElementById('newAdminNav').hidden = me.role !== 'admin';
   }).catch(() => { document.getElementById('newSession').textContent = '连接暂不可用'; });
 })();

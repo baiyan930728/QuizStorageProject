@@ -42,7 +42,7 @@ def method_context(drafts):
     return '\n'.join(parts)[:900]
 
 
-def prompt_guidance(drafts):
+def prompt_guidance(drafts, *, route=None):
     from simple_groups import expression
     pure_calculation = bool(drafts) and all(expression(d.get('stemHtml','')) is not None for d in drafts)
     policy = ('先给出一份完整、清楚、适龄的基础解法，analysisHtml只放主解。'
@@ -54,7 +54,10 @@ def prompt_guidance(drafts):
               '规则与主解核验字段相同，无法自动核验时留空并写明疑点。methodUsed仍表示主解来源。')
     if not enabled('QUIZ_SOLUTION_ALTERNATIVES'):
         policy += '本次关闭补充解法，alternativeHtml及两个alternativeCheck字段必须为空字符串。'
-    if enabled('QUIZ_ANALYSIS_DIAGRAMS') and not pure_calculation:
+    if route and enabled('QUIZ_ANALYSIS_DIAGRAMS'):
+        policy += ('接送方法仅是候选。先独立核对人数、速度、交接方式、时间和目标，不能为套用例题补条件。'
+                   '条件不符时自行解题并将analysisDiagram设为null。符合时按教研行程图格式给出与主解一致的数据，禁止直接输出SVG。')
+    elif enabled('QUIZ_ANALYSIS_DIAGRAMS') and not pure_calculation:
         policy += ('必要时用analysisDiagram提供一幅解析辅助图，原题没有图也可画；纯计算或文字已清楚时返回null。'
                    '辅助图只服务解题，不改题干，不替代原卷图；严禁直接在HTML中返回SVG、图片或绘图代码。'
                    '对象字段为caption、basis、points:[{id,x,y,label}]、lines:[{from,to,label,dashed,arrow}]、'
@@ -79,7 +82,7 @@ def prompt_guidance(drafts):
             + ('\n' + reference if reference else ''))
 
 
-def enhance_solution(item):
+def enhance_solution(item, *, route=None):
     """Optional failures must never throw away a valid basic explanation."""
     from codex_assist import safe_markup
     base = item['analysisHtml']
@@ -90,6 +93,17 @@ def enhance_solution(item):
     notes = []
     if not re.sub('<[^>]*>', '', base).strip():
         return item  # An optional diagram/method cannot replace a missing basic explanation.
+    if route and drawing is not None and enabled('QUIZ_ANALYSIS_DIAGRAMS') and '<svg' not in base:
+        from travel_diagram import drawing as draw_route
+        try:
+            if not isinstance(drawing,dict) or 'route' not in drawing:
+                raise ValueError('缺少分段数值')
+            base += draw_route(drawing,route)
+            item['analysisDiagramStatus']='rendered'
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError) as error:
+            notes.append('接送线段图待复核，'+str(error)[:80])
+            item['analysisDiagramStatus']='needs_review'
+        drawing=None
     if drawing is not None and enabled('QUIZ_ANALYSIS_DIAGRAMS'):
         try:
             base += render_diagram(drawing)

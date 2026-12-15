@@ -1,0 +1,110 @@
+{
+  "type": "object",
+  "properties": {
+    "continuationHtml": {
+      "type": "string"
+    },
+    "continuationBox": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      }
+    },
+    "continuationFigureBox": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      }
+    },
+    "continuationSection": {
+      "type": "string"
+    },
+    "continuationNumber": {
+      "type": "integer"
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer"
+          },
+          "section": {
+            "type": "string"
+          },
+          "parentNumber": {
+            "type": "integer"
+          },
+          "subNumber": {
+            "type": "integer"
+          },
+          "stemHtml": {
+            "type": "string"
+          },
+          "box": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "figureBox": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "notes": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "string"
+          },
+          "handwritingBox": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "markedFigure": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "number",
+          "section",
+          "parentNumber",
+          "subNumber",
+          "stemHtml",
+          "box",
+          "figureBox",
+          "notes",
+          "confidence",
+          "handwritingBox",
+          "markedFigure"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "continuationHandwritingBox": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      }
+    },
+    "continuationMarkedFigure": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "continuationHtml",
+    "continuationBox",
+    "continuationFigureBox",
+    "continuationSection",
+    "continuationNumber",
+    "questions",
+    "continuationHandwritingBox",
+    "continuationMarkedFigure"
+  ],
+  "additionalProperties": false
+}

@@ -1,12 +1,26 @@
 """Speculative answers stay outside the DB until whole-paper validation succeeds."""
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import re
+from model_queue import QuotaExhausted, mark
 import json
-import threading
 from pathlib import Path
 
 from simple_groups import eligible, group_drafts, check_group, check_simple_result, GroupRetryError
 from paper_structure import early_id, identity_fields
+
+
+def complete_text(draft):
+    """Only standalone plain-text questions. Page tails are withheld by the caller."""
+    stem = draft.get('stemHtml', '')
+    return (draft.get('mode') in ('question_only', 'content_only')
+            and draft.get('transcriptionConfidence') == 'high'
+            and not any(draft.get(k) for k in ('figureHtml', 'continuationPageImage',
+                        'answerReference', 'transcriptionNotes', 'subNumber', 'singleRetryReason'))
+            and all(w.startswith('原卷无印刷题号') for w in draft.get('warnings', []))
+            and not re.search('如图|图中|下图|上图|下表|下页|材料|<img|<table|□|�', stem)
+            and bool(re.search('[。？?！!][”）)]?$', re.sub('<[^>]*>', '', stem).strip()))
+            and not eligible(draft))
 
 
 def key(draft, folder, catalog=None):
@@ -31,55 +45,55 @@ def key(draft, folder, catalog=None):
 
 
 class EarlyAnswers:
-    def __init__(self, folder, solve, gate, stop_event, catalog=None):
+    def __init__(self, folder, solve, gate, stop_event, catalog=None, *, resume=False):
+        self.resume = resume
         self.catalog=catalog
         self.folder, self.solve, self.gate, self.stop = folder, solve, gate, stop_event
-        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='quiz-early-answer')
-        self.early_gate = threading.Semaphore(1)
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='quiz-early-answer')
         self.cancel_pending = False
-        self.futures = []
+        self.futures = {}
         self.results, self.errors, self.submitted = {}, {}, set()
 
     def submit(self, drafts):
         candidates = []
         for draft in drafts:
-            if eligible(draft) and (draft.get('mode') != 'paired' or draft.get('answerPairConfidence') == 'high'):
+            if eligible(draft) or complete_text(draft):
                 signature = key(draft, self.folder,self.catalog)
                 if signature not in self.submitted:
                     self.submitted.add(signature)
                     candidates.append({**draft, 'id': early_id(draft)})
         for group in group_drafts(candidates):
-            self.futures.append(self.pool.submit(self._solve, group))
+            future = self.pool.submit(self._solve_ready, group)
+            for draft in group:
+                self.futures[draft['id']] = future
 
-    def _solve(self, group):
-        with self.early_gate:
-            if self.cancel_pending or self.stop.is_set():
-                return
-            self._solve_ready(group)
+    def _cached(self, draft, signature):
+        from codex_assist import validate_response
+        path = self.folder/'codex-work'/f'early-answer-{signature}.json'
+        try:
+            raw = json.loads(path.read_text(encoding='utf-8'))
+            result = validate_response({'questions': [raw]}, [draft], self.catalog)[0]
+            if eligible(draft):
+                check_simple_result(result, draft)
+            elif result['confidence'] != 'high' or result['symbolicCheck'] is not True:
+                return None
+            return result
+        except (OSError, ValueError, KeyError, TypeError, GroupRetryError):
+            return None
 
     def _solve_ready(self, group):
         signatures = [key(d, self.folder,self.catalog) for d in group]
         if self.stop.is_set():
             return
         try:
-            cached = []
-            from codex_assist import validate_response
-            for draft, signature in zip(group, signatures):
-                path = self.folder/'codex-work'/f'early-answer-{signature}.json'
-                if not path.exists():
-                    break
-                try:
-                    result = validate_response({'questions': [json.loads(path.read_text(encoding='utf-8'))]}, [draft],self.catalog)[0]
-                    check_simple_result(result, draft)
-                    cached.append(result)
-                except (ValueError, KeyError, TypeError):
-                    break
-            if len(cached) == len(group):
+            cached = [self._cached(d, k) for d, k in zip(group, signatures)]
+            if all(cached):
                 for signature, result in zip(signatures, cached):
                     self.results[signature] = result
                 return
-            with self.gate:
-                if self.stop.is_set():
+            with self.gate.call('early', self.folder/'codex-work', [d['number'] for d in group]):
+                if self.cancel_pending or self.stop.is_set():
+                    mark("skipped")
                     return
                 results = self.solve(group)
             check_group(results, group)
@@ -87,17 +101,22 @@ class EarlyAnswers:
                 raise GroupRetryError('提前解析题目数量不匹配')
             by_id = {r['draftId']: r for r in results}
             for draft, signature in zip(group, signatures):
-                check_simple_result(by_id[draft['id']], draft)
+                if eligible(draft):
+                    check_simple_result(by_id[draft['id']], draft)
                 self.results[signature] = by_id[draft['id']]
+        except QuotaExhausted:
+            return
         except Exception as error:
             for signature in signatures:
                 self.errors[signature] = error
 
-    def finish(self, cancel=False):
-        self.cancel_pending = cancel or self.stop.is_set()
-        # Pages are now finished: let both slots drain remaining simple groups.
-        self.early_gate.release()
-        self.pool.shutdown(wait=True, cancel_futures=cancel or self.stop.is_set())
+    def stop_submissions(self):
+        # Only an already running call may overlap the regular answer pool.
+        self.cancel_pending = True
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+    def finish(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
         # Sidecar artifacts can be audited; no partial results are published here.
         for signature, result in self.results.items():
             try:
@@ -106,9 +125,22 @@ class EarlyAnswers:
                 pass  # An optional cache write must not invalidate recognized questions.
 
     def get(self, draft):
+        if not (eligible(draft) or complete_text(draft)):
+            return None
+        future = self.futures.get(early_id(draft))
+        if not future and not self.resume:
+            return None
         signature = key(draft, self.folder,self.catalog)
+        if future and not future.cancelled():
+            try:
+                future.result()
+            except Exception:
+                return None
         if signature in self.errors:
-            raise GroupRetryError('提前合并调用失败，转单题后台复核：'+str(self.errors[signature]))
-        if signature in self.results:
-            return {**self.results[signature], 'draftId': draft['id']}
+            raise GroupRetryError('提前解析失败，转单题后台复核：'+str(self.errors[signature]))
+        result = self.results.get(signature)
+        if not result and (self.resume or future):
+            result = self._cached({**draft, 'id':early_id(draft)}, signature)
+        if result:
+            return {**result, 'draftId': draft['id']}
         return None

@@ -27,6 +27,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from ingest import MAX_UPLOAD, extract
 from pairing import prepare_drafts
+import teaching
+import inline_handwriting
 from ai_assist import available as ai_available, suggest as ai_suggest
 from codex_assist import Runner as CodexRunner, cli_available, initialize as initialize_codex, job_record as codex_job_record
 
@@ -155,6 +157,7 @@ def initialize(db: sqlite3.Connection) -> None:
     PRAGMA user_version=3;
     """)
     basket.initialize(db)
+    teaching.initialize(db)
     initialize_codex(db)
     from import_tag_reference import initialize as initialize_tag_reference
     initialize_tag_reference(db)
@@ -309,11 +312,20 @@ def suggest_draft(db: sqlite3.Connection, row: sqlite3.Row, *, only_untouched: b
     folder = ROOT / "data" / "uploads" / row["upload_id"]
     image = folder / Path(draft["pageImage"]).name if draft.get("pageImage") else None
     answer_image = folder / Path(draft["answerPageImage"]).name if draft.get("answerPageImage") else None
+    if draft.get('mode') == inline_handwriting.MODE:
+        if draft.get('questionCropImage'):
+            image = folder / Path(draft['questionCropImage']).name
+        if draft.get('answerCropImage'):
+            answer_image = folder / Path(draft['answerCropImage']).name
     names = [r[0] for r in db.execute("SELECT name FROM tags WHERE parent_id IS NOT NULL AND active=1 ORDER BY id")]
     snapshot=load_catalog(db_path=Path(db.execute('PRAGMA database_list').fetchone()[2]))
     suggestion = ai_suggest(draft, image, names, answer_image, tag_catalog=snapshot)
+    if getattr(snapshot, 'trace', None):
+        teaching.record(snapshot, row["upload_id"], [draft], "单题建议", snapshot.trace, db)
     data = json.loads(row["data_json"])
     data["aiSuggestion"] = suggestion
+    if draft.get('mode') == inline_handwriting.MODE and not data.get('codexSuggestion'):
+        inline_handwriting.result_status(data, suggestion)
     data["aiStatus"] = "已生成，待人工审核"
     for key in ("topic", "difficulty", "secondaryTags"):
         if suggestion.get(key):
@@ -519,6 +531,30 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     return
                 if hidden_resource(db, url.path):
                     return self.respond(404, {"error": "记录不存在或已删除"})
+                if url.path in ("/teaching.html", "/api/teaching") and actor["role"] != "admin":
+                    return self.respond(403, {"error":"需要管理员权限"})
+                if url.path == "/api/teaching":
+                    params = parse_qs(url.query)
+                    try:
+                        if "source" in params:
+                            result = teaching.source(db, params["source"][0])
+                        elif "history" in params:
+                            before = int(params.get("before", [2**63-1])[0])
+                            if not 0 < before < 2**63:
+                                raise ValueError("分页参数无效")
+                            result = teaching.history(db, before)
+                        else:
+                            result = dict(settings=teaching.settings(db), items=teaching.entries(db), tags=tag_tree(db), structures=teaching.STRUCTURES)
+                        return self.respond(200, result)
+                    except ValueError as error:
+                        return self.respond(400, {"error":str(error)})
+                if url.path == "/api/model-queue":
+                    if actor["role"] != "admin":
+                        return self.respond(403, {"error": "需要管理员权限"})
+                    if not codex_runner:
+                        return self.respond(200, {"enabled": False})
+                    return self.respond(200, {**codex_runner.call_gate.snapshot(),
+                                              "enabled": True, "canResume": codex_runner.resume_ready.is_set()})
                 if url.path == "/api/me":
                     return self.respond(200, {"username": actor["username"], "role": actor["role"], "csrfToken": self.session["csrf_token"] if self.session else None})
                 if url.path == "/api/capabilities":
@@ -647,6 +683,23 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             path = urlparse(self.path).path
+            if path in ("/api/teaching", "/api/teaching/preview"):
+                try:
+                    with database(db_path) as db:
+                        actor = self.authenticate(db)
+                        if not actor:
+                            return self.respond(401, {"error":"请先登录"})
+                        if actor["role"] != "admin" or not self.csrf_ok():
+                            return self.respond(403, {"error":"需要管理员权限或重新登录"})
+                        body = self.body_json()
+                        if path.endswith("/preview"):
+                            result = teaching.preview(db, body)
+                        else:
+                            result = teaching.save(db, body, actor["username"])
+                            db.commit()
+                    return self.respond(200, result)
+                except ValueError as error:
+                    return self.respond(400, {"error":str(error)})
             if path in ("/api/basket", "/api/basket/preview", "/api/basket/docx"):
                 try:
                     with database(db_path) as db:
@@ -711,7 +764,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         db.execute("DELETE FROM sessions WHERE token_hash=?", (self.session["token_hash"],))
                         db.commit()
                 return self.respond(200, {"ok": True}, "quiz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
-            if path == "/api/users" or path == "/api/source-labels" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop") or path.endswith("/codex") or path.endswith("/answer-pdf") or path.endswith("/review-all") or path.endswith("/recheck"):
+            if path == "/api/users" or path == "/api/source-labels" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop") or path.endswith("/codex") or path.endswith("/answer-pdf") or path.endswith("/review-all") or path.endswith("/recheck") or path == "/api/model-queue/resume":
                 with database(db_path) as db:
                     actor = self.authenticate(db)
                     if not actor:
@@ -721,6 +774,11 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     if hidden_resource(db, path):
                         return self.respond(404, {"error": "记录不存在或已删除"})
                     try:
+                        if path == "/api/model-queue/resume":
+                            if not ensure_runner():
+                                return self.respond(503, {"error": "本机 Codex 未启用"})
+                            codex_runner.resume(db)
+                            return self.respond(200, {"resumed": True})
                         if path.startswith("/api/uploads/") and path.endswith("/review-all"):
                             upload_id = path[len("/api/uploads/"):-len("/review-all")]
                             if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
@@ -831,9 +889,16 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             question_input, answer_input = decode_file(question_file), decode_file(answer_file)
                             mode = "paired" if question_input and answer_input else "question_only" if question_input else "answer_only"
                             entry_mode = body.get("entryMode", "exam")
-                            if entry_mode not in ("exam", "content"):
+                            if entry_mode not in ("exam", "content", inline_handwriting.MODE):
                                 raise ValueError("录入模式无效")
                             content_mode = entry_mode == "content"
+                            handwritten = entry_mode == inline_handwriting.MODE
+                            if handwritten:
+                                if not question_input or answer_input or question_input[1] == ".docx":
+                                    raise ValueError("同卷手写模式只接受题目 PDF 或图片，请勿另传答案卷")
+                                if not ensure_runner():
+                                    return self.respond(503, {"error": "同卷手写识别需要启用 Codex，尚未保存文件"})
+                                mode = inline_handwriting.MODE
                             if content_mode:
                                 if not question_input or answer_input:
                                     raise ValueError("资料录题只上传题目PDF，不接受答案卷")
@@ -876,12 +941,17 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                                     answer_original.write_bytes(answer_input[2])
                                     answer_drafts = extract(answer_original, answer_folder)
                                     shutil.copyfile(answer_original, folder / ("answer-original" + answer_input[1]))
-                                drafts = prepare_drafts(question_drafts, answer_drafts, folder, upload_id, "question_only" if content_mode else mode)
+                                drafts = prepare_drafts(question_drafts, answer_drafts, folder, upload_id, "question_only" if content_mode or handwritten else mode)
                                 if content_mode:
                                     for draft in drafts:
                                         draft["mode"] = mode
                                         draft["warnings"] = [w for w in draft.get("warnings", []) if "题号重复" not in w]
-                                if content_mode and not drafts and list(folder.glob("page-*.png")):
+                                if handwritten:
+                                    if not any(folder.glob("page-*.png")):
+                                        raise ValueError("同卷手写识别需要可读取的原页图")
+                                    for draft in drafts:
+                                        draft.update(mode=mode, answerMatchStatus="同卷手写，待识别")
+                                if (content_mode or handwritten) and not drafts and list(folder.glob("page-*.png")):
                                     drafts = [{"number":1,"page":1,"rawText":"","stemHtml":"","figureHtml":"","answerHtml":"","analysisHtml":"","topic":"组合","difficulty":"中档","image":"page-001.png","warnings":[],"mode":mode}]
                                 if not drafts:
                                     raise ValueError("没有提取到可读题目，请检查文件")

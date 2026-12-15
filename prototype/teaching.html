@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 教研中心 · 真题题库</title><link rel="stylesheet" href="/teaching.css"><script defer src="/teaching.js?v=structures1"></script></head>
+<body>
+<header><div><a id="back" href="/题库管理.html">← 返回题库</a><span>管理员工作台</span></div></header>
+<main>
+<section class="row"><div><h1>AI 教研中心</h1><p id="status">正在读取教研库…</p></div>
+<div class="actions"><button id="guideToggle" aria-expanded="false" aria-controls="guide">使用说明</button><button id="settings">调用设置</button><button class="primary" id="create">＋ 新增教研内容</button></div></section>
+<section class="panel" id="guide" hidden aria-label="使用说明">
+<div>
+<h2>我该选哪一类？</h2>
+<dl>
+<dt>通用规则</dt><dd>约定解析写法，如每段只讲一个关键关系。数学结构、触发词和知识点都留空时，对所有题生效。</dd>
+<dt>专项方法</dt><dd>指定一类题适合的解法，写清什么时候用、什么时候不用。</dd>
+<dt>优秀例题</dt><dd>在题库点击「设为优秀样例」，保留关键推导，补齐图形条件，也可以手动录入。</dd>
+<dt>易错提醒</dt><dd>提示模型检查容易遗漏的条件，如数线段时核对端点。</dd>
+<dt>绘图规则</dt><dd>说明何时补图、画哪条辅助线、标哪些点，即使题干没有图也能提出要求。</dd>
+</dl>
+<details><summary>如何设置匹配条件和优先级？</summary>
+<p>接送问题先区分车辆折返与中途放车。只识别到大类时仅提示易错点。符合细分条件时才推荐方法、例题和线段图，模型仍可按题意另选解法。</p>
+<p>选择数学结构后，只有符合该结构的题目才会触发，宽泛标签不能绕过限制。适合将平方和与立方和分开。未选择时，命中任一词或关联知识点即可入选，命中排除词则跳过。「不适用情况」供模型判断，需要直接拦截的词请写进「排除词」。</p>
+<p>建议先用「优先尝试」。补充思路用「可选参考」，明确的教学要求用「必须遵守」，要避免的解法用「禁止使用」。题意、数学正确性和原卷正确思路仍优先。</p>
+<p>参考内容默认最多 1200 字。可在「调用设置」调整或恢复原始模式。「调用记录」显示发给模型的内容，实际采用的解法请看解析。</p>
+</details>
+</div>
+<div class="guideExample">
+<label class="examplePicker">填写示例<select id="exampleKind"></select></label>
+<h2 id="exampleTitle"></h2>
+<dl id="exampleFields"></dl>
+<button id="tryExample" class="primary" disabled>用此示例填写</button>
+<p id="exampleSteps"></p>
+<blockquote id="exampleTrial"></blockquote>
+<p id="exampleCheck"></p>
+</div>
+</section>
+<nav><button data-pane="library">教研库</button><button data-pane="preview">匹配预览</button><button data-pane="history">调用记录</button></nav>
+<section id="library" class="layout">
+<aside id="kinds"></aside>
+<div class="panel"><div class="row"><h2 id="heading">全部内容</h2><input id="search" type="search" aria-label="搜索规则" placeholder="搜索标题、内容或知识点"></div>
+<p id="categoryHelp"></p><div id="items"></div></div></section>
+<section id="preview" class="layout split" hidden>
+<div class="panel"><h2>试一道题</h2><p>仅在本地匹配，不调用模型。</p><label>预览范围<select id="testItem"></select></label>
+<form id="trial"><label>直接输入题干<textarea rows="5" id="stem" required maxlength="12000"></textarea></label><button class="primary">查看匹配结果</button></form>
+<form id="find"><label>或从题库选择<input required type="search" id="query" placeholder="输入题干关键词"></label><button>搜索题库</button></form><div id="choices"></div></div>
+<div class="panel" id="result">输入题干或选择一道题，查看匹配依据和模型将收到的参考内容。</div></section>
+<section id="history" class="panel" hidden><h2>调用记录</h2><p>记录请求携带的参考内容。模型是否采用、解题是否成功，请以实际解析为准。</p><div id="logs"></div><button id="more" hidden>加载更早记录</button></section>
+</main>
+<dialog id="editor"><form id="edit">
+<div class="row"><h2 id="caption"></h2><button type="button" data-close>取消</button></div>
+<p id="hint"></p>
+<div class="pair"><label>类别<select name="kind"></select></label><label>要求<select name="priority"></select></label></div>
+<label>标题<input name="title" maxlength="60" required></label>
+<label id="sample">例题题干 · 最多 600 字<textarea name="stem" rows="3" maxlength="600"></textarea></label>
+<label><span id="contentLabel"></span> · 最多 900 字<textarea name="text" required rows="4" maxlength="900"></textarea></label>
+<div class="pair"><label><span id="whenLabel"></span><input name="when" maxlength="160"></label><label>不适用情况<input name="avoid" maxlength="160"></label></div>
+<label>数学结构（选填）<select name="structure"><option value="">不限结构，按触发词或知识点匹配</option></select></label>
+<p id="structureHint"></p>
+<div class="pair"><label>触发词<input name="keywords" maxlength="200" placeholder="第二次相遇、再次相遇"></label><label>排除词<input name="exclude" maxlength="200" placeholder="命中任意一个即跳过"></label></div>
+<p>多个词用顿号分隔。排除词始终优先。只有通用规则可以不设任何条件。</p>
+<details><summary id="tagLabel">关联二级知识点</summary><input type="search" id="tagSearch" placeholder="筛选知识点" aria-label="筛选知识点"><div id="tags"></div></details>
+<div class="row foot"><label><input type="checkbox" name="enabled"> 启用</label><button class="primary">保存内容</button></div>
+</form></dialog>
+<dialog id="options"><form id="prefs"><div class="row"><h2>调用设置</h2><button type="button" data-close>取消</button></div>
+<p>新设置在下次加载批次时生效，保留原有 Skill 与原卷解法优先规则。</p><div id="switches"></div>
+<label>每次参考字数上限（含提示与标点）<input type="number" min="300" max="1500" required name="budget"></label>
+<div class="row foot"><button type="button" id="off">恢复原始解题模式</button><button class="primary">保存设置</button></div></form></dialog>
+<div id="notice" role="status" hidden></div>
+</body></html>

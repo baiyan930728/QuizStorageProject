@@ -8,16 +8,17 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 def worker_count(stage: str) -> int:
     try:
-        return max(1, min(2, int(os.environ.get(f"QUIZ_CODEX_{stage}_WORKERS", "2"))))
+        value = int(os.environ.get(f"QUIZ_CODEX_{stage}_WORKERS", "3"))
+        return value if 1 <= value <= 3 else 2
     except ValueError:
         return 2
 
 
-def completed_tasks(items, worker, workers: int, stop_event=None):
+def completed_tasks(items, worker, workers: int, stop_event=None, pause=None):
     """Yield (item, result, error), keeping at most `workers` tasks in flight."""
     iterator = iter(items)
     pending = {}
-    stopped = lambda: stop_event is not None and stop_event.is_set()
+    stopped = lambda: (stop_event is not None and stop_event.is_set()) or (pause is not None and pause.is_set())
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="quiz-call") as pool:
         def submit_next():
             if stopped():

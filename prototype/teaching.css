@@ -1,0 +1,49 @@
+*{box-sizing:border-box}
+:root{font:15px/1.65 "Microsoft YaHei",sans-serif;color:#203b36;background:#f6f5f0;--line:#e0dfd7;--green:#24594d}
+body,h1,h2,p{margin:0}header{background:#203c35;color:white}
+header div,main{width:min(1180px,92%);margin:auto}
+header div,.row,.actions,nav,aside button{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header div{height:60px;font-size:14px}a{color:inherit;text-decoration:none}a:hover{text-decoration:underline}
+main{padding:42px 0 80px}h1,h2{font-family:"Songti SC",SimSun,serif;line-height:1.4}h1{font-size:34px}h2{font-size:23px}
+p,small{color:#5d706b;margin:8px 0;font-size:14px}
+button,input,select,textarea{font:inherit;color:inherit;background:white;border:1px solid #ccd6d0;border-radius:8px;padding:9px 14px}
+button,summary{cursor:pointer;font-size:14px}button:hover{border-color:var(--green);background:#eef4ed}.primary{background:var(--green);color:white;border-color:transparent}.primary:hover{background:#183f36}
+nav{justify-content:flex-start;border-bottom:1px solid var(--line);gap:32px;margin:28px 0 24px}
+nav button{padding:12px 0;border:0;border-bottom:3px solid transparent;border-radius:0;background:none;font-size:16px}
+nav button.active{border-color:var(--green);font-weight:bold}
+.layout{display:grid;grid-template-columns:218px minmax(0,1fr);gap:26px;align-items:start}
+.split{grid-template-columns:minmax(0,2fr) minmax(0,3fr)}
+aside button{background:none;width:100%;border-color:transparent;padding:13px 16px;margin-bottom:4px}
+aside button.active{background:#e0eade;font-weight:bold}aside span{font-variant-numeric:tabular-nums;color:#57725d}
+.panel,dialog{padding:26px;background:white;border:1px solid var(--line);border-radius:15px;color:inherit;overflow-wrap:anywhere}
+article,#find,.foot{border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
+article strong{font-size:17px}article p{white-space:pre-line}
+.empty{padding:52px 0;text-align:center}#search[type=search]{width:min(300px,100%)}
+label{display:block;margin:14px 0 5px;font-size:14px}
+input:not([type=checkbox]),select,textarea{width:100%;display:block;margin-top:5px}input[type=checkbox]{accent-color:var(--green)}
+textarea{resize:vertical}.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+dialog{width:min(720px,94%);max-height:92dvh}dialog::backdrop{background:#112b2666}
+#options{width:min(480px,94%)}#tags{max-height:200px;overflow:auto}#tags label{display:inline-block;margin:5px 9px 0 0}
+#choices button{display:block;text-align:left;width:100%;margin-top:10px}
+pre{white-space:pre-wrap;font:inherit;font-size:14px;padding:16px;background:#f6f5ef;border-radius:8px}
+#notice{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);color:white;background:#63374a;padding:12px 20px;border-radius:9px;width:max-content;max-width:90%}
+[hidden]{display:none!important}
+@media(max-width:760px){.layout,.pair{grid-template-columns:1fr;gap:10px}main{padding-top:24px}nav{gap:18px}aside{display:grid;grid-template-columns:1fr 1fr;gap:4px}aside button{padding:7px 10px}.panel,dialog{padding:16px}h1{font-size:29px}.empty{padding:20px 0}}
+#guideToggle::after{content:'⌄';margin-left:8px}
+#guideToggle[aria-expanded=true]::after{content:'⌃'}
+#guide{display:grid;grid-template-columns:1fr 1.1fr;gap:30px;margin-top:22px}
+#guide dl{display:grid;grid-template-columns:auto 1fr;gap:14px 18px;font-size:14px}
+#guide dt{font-weight:bold}#guide dd{margin:0;color:#475f58}
+#guide summary{color:var(--green);font-weight:bold}
+.guideExample{background:#f4f6ef;border-radius:10px;padding:20px}
+.guideExample h2{margin-top:5px;font-size:20px}
+.guideExample blockquote{margin:10px 0;padding:5px 12px;border-left:3px solid #739282;font-size:14px}
+@media(max-width:900px){#guide{grid-template-columns:minmax(0,1fr);gap:20px}#guide dl{gap:10px}.guideExample{padding:14px}}
+
+button,input,select,textarea,header a{font-family:system-ui,"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+button{font-weight:500}
+.examplePicker{display:flex;align-items:center;gap:14px;margin:0 0 14px;font-weight:600}
+.examplePicker select{width:auto;margin:0;font-weight:400}
+#items .empty{padding:24px 0;text-align:left}
+#items .empty p{max-width:64ch;line-height:1.9;margin:12px 0 18px}
+#items .empty button{background:#edf4ed;color:#24594d;border-color:#cadccb}

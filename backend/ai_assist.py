@@ -54,8 +54,14 @@ def suggest(draft: dict, image: Path | None = None, tag_names: list[str] | None 
     from math_check import verify
     if not available():
         raise ValueError("尚未配置 AI：请在服务器环境设置 OPENAI_API_KEY 和 QUIZ_AI_MODEL")
+    import inline_handwriting
+    same_paper = draft.get("mode") == inline_handwriting.MODE
     has_reference = bool(draft.get("answerReference") or answer_image)
     classification_reference=reference_context([draft],tag_catalog) if tag_catalog is not None else ''
+    import teaching
+    detail = teaching.match(tag_catalog, [draft], classification_reference)
+    if detail:
+        tag_catalog.trace = detail
     prompt = (
         "你是小学奥数题库审题助手。题干文本可能来自 OCR，原图仅用于核对。"
         "请识别题干是否完整、提出八大类之一的分类、难度，并按小学奥数常见方法写答案和解析。"
@@ -66,12 +72,12 @@ def suggest(draft: dict, image: Path | None = None, tag_names: list[str] | None 
         "几何题根据文字条件和原图核对点名与拓扑；不确定时不要猜。"
         "所有数学表达式使用完整 MathML，文字使用普通 HTML 文本。"
         "只返回 JSON 对象，字段为 topic,secondaryTags,difficulty,stemHtml,answerHtml,analysisHtml,handwrittenMethod,methodUsed,methodDecision,notes,checkExpression,checkResult,alternativeHtml,alternativeCheckExpression,alternativeCheckResult,analysisDiagram。"
-        + prompt_guidance([draft]) +
+        + prompt_guidance([draft],route=(detail or {}).get('route')) + (detail['context'] if detail else '') +
         "secondaryTags 仅从已有标签中选；若答案是纯数字，可给出一个只含数字与+-*/()的核算式及其纯数字结果。"
         "若题干或图形不足以求解，答案与解析返回空字符串，并在 notes 说明需要人工复核。"
         + CLASSIFICATION_RULE +
         "topic 只能是计算、几何、行程、数论、计数、组合、应用题、材料题。"
-        + ("答案卷存在时，默认沿用答案卷的解题思路，目标是在至少95%的可辨认且正确的题目中保留该思路。"
+        + (inline_handwriting.SOLVE_RULE if same_paper else "答案卷存在时，默认沿用答案卷的解题思路，目标是在至少95%的可辨认且正确的题目中保留该思路。"
            "你的主要工作是识别手写/印刷答案、补充省略的推导、规范数学表达和独立核算。"
            "只有思路无法辨认、与题设冲突或数学上错误时才改用独立解法；methodUsed 填 reference 或 independent，methodDecision 必须说明是否沿用及改用原因。"
            "如果答案卷结果有误而方法可用，沿用方法、纠正计算并说明。不得为了达到比例而保留错误方法。"
@@ -119,5 +125,5 @@ def suggest(draft: dict, image: Path | None = None, tag_names: list[str] | None 
     for field in ('checkExpression','checkResult','alternativeHtml','alternativeCheckExpression','alternativeCheckResult','analysisDiagram'):
         result[field] = suggestion.get(field, None if field == 'analysisDiagram' else '')
     result['symbolicCheck'] = verify(str(result['checkExpression']), str(result['checkResult']))
-    enhance_solution(result)
+    enhance_solution(result,route=(detail or {}).get('route'))
     return result

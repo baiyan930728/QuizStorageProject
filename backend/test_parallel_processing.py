@@ -10,7 +10,7 @@ from unittest.mock import patch, Mock
 from PIL import Image
 
 import page_transcription as pages
-from codex_assist import Runner, enqueue, run_group, prompt_for, QuestionTimeoutError, TransientModelError
+from codex_assist import Runner, enqueue, job_record, run_group, prompt_for, QuestionTimeoutError, TransientModelError
 from server import database, initialize
 from task_pool import completed_tasks, worker_count
 
@@ -81,6 +81,9 @@ class ParallelProcessingTest(unittest.TestCase):
         class Process:
             returncode = 0
 
+            def poll(self):
+                return self.returncode
+
             def communicate(self, prompt=None, timeout=None):
                 test.calls.append(number)
                 if number in test.fail_pages:
@@ -91,6 +94,160 @@ class ParallelProcessingTest(unittest.TestCase):
                 target.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
                 return '', ''
         return Process()
+
+    def test_quota_stops_dispatch_and_resume_keeps_completed_work(self):
+        from model_queue import PAUSED, QuotaExhausted
+        self.seed(count=6, transcribed=True)
+        runner = Runner(self.db)
+        barrier = threading.Barrier(2)
+        calls = []
+
+        def first(ds,*args,**kwargs):
+            n = ds[0]['number']
+            calls.append(n)
+            barrier.wait(3)
+            if n == 1:
+                raise QuotaExhausted(PAUSED)
+            self.assertTrue(runner.call_gate.paused.wait(3))
+            return [answer(ds[0])]
+
+        with patch('codex_assist.run_group',side_effect=first):
+            runner._process(self.uid)
+        self.assertEqual(sorted(calls), [1,2])
+        self.assertTrue(runner.resume_ready.is_set())
+        with database(self.db) as db:
+            job = job_record(db,self.uid)
+            self.assertEqual((job['stage'],job['done_count'],job['status']), (PAUSED,1,'queued'))
+            self.assertFalse(job['timing']['running'])
+        # Restart must not send any more requests until an administrator resumes.
+        other = Runner(self.db)
+        other.start()
+        try:
+            self.assertTrue(other.call_gate.paused.is_set())
+            completed = threading.Event()
+            def finish(ds,*args,**kwargs):
+                calls.append(ds[0]['number'])
+                if len(calls)==7:
+                    completed.set()
+                return [answer(ds[0])]
+            with patch('codex_assist.run_group',side_effect=finish):
+                with database(self.db) as db:
+                    other.resume(db)
+                self.assertTrue(completed.wait(5))
+                for _ in range(100):
+                    with database(self.db) as db:
+                        if job_record(db,self.uid)['status']=='completed':
+                            break
+                    time.sleep(.02)
+                else:
+                    self.fail('queue did not finish')
+        finally:
+            other.stop()
+        self.assertEqual(sorted(calls[2:]), [1,3,4,5,6])
+
+    def test_quota_during_recognition_keeps_verified_page(self):
+        from model_queue import PAUSED
+        self.seed(page_count=4)
+        runner=Runner(self.db)
+        with patch.dict('os.environ',{'QUIZ_CODEX_PAGE_WORKERS':'1'}):
+            def launch(command, **kwargs):
+                if 'page-002.png' in str(command):
+                    return Mock(returncode=1, communicate=Mock(return_value=('usage_limit_reached','')),poll=Mock(return_value=1))
+                return self.fake_popen(command,**kwargs)
+            self.model.side_effect=launch
+            runner._process(self.uid)
+        self.assertEqual(self.model.call_count,2)
+        self.assertTrue((self.work/'page-transcription-001.cache.json').exists())
+        with database(self.db) as db:
+            self.assertEqual(job_record(db,self.uid)['stage'],PAUSED)
+        events=[json.loads(line) for line in (self.work/'timings.jsonl').read_text().splitlines()]
+        self.assertEqual(events[-1]['outcome'],'QuotaExhausted')
+        self.assertIn('cli', events[0]['phases'])
+        self.assertNotIn('OCR原文',str(events))
+
+    def test_text_overlap_holds_page_tail_and_never_solves_twice(self):
+        self.seed(page_count=2)
+        started=threading.Event()
+        calls=[]
+        def recognize(image,ocr,n,*args):
+            if n==1:
+                return [dict(question(k),stemHtml='<p>小明还有多少元？</p>') for k in (1,2)]
+            self.assertTrue(started.wait(4))
+            return [dict(question(0),stemHtml='<p>还需要计算第二种情况。</p>'), question(3)]
+        def solve(ds,*args,**kwargs):
+            d=ds[0]
+            calls.append(d)
+            if d['id'].startswith('early-'):
+                started.set()
+            return [answer(d)]
+        with patch('page_transcription.transcribe',side_effect=recognize),patch('codex_assist.run_group',side_effect=solve):
+            Runner(self.db)._process(self.uid)
+        self.assertTrue(started.is_set())
+        self.assertEqual(sorted(d['number'] for d in calls),[1,2,3])
+        self.assertIn('第二种情况',next(d for d in calls if d['number']==2)['stemHtml'])
+
+    def test_three_active_lanes_and_per_call_diagnostics(self):
+        from model_queue import mark
+        self.seed(count=7,transcribed=True)
+        runner=Runner(self.db)
+        barrier=threading.Barrier(3)
+        active=[]
+        def solve(ds,*args,**kwargs):
+            mark("cli")
+            if ds[0]['number'] in (5,6,7):
+                barrier.wait(4)
+                active.append(runner.call_gate.snapshot()['active'])
+                barrier.wait(4)
+            return [answer(ds[0])]
+        with patch.dict('os.environ',{'QUIZ_CODEX_ANSWER_WORKERS':'3'}),patch('codex_assist.run_group',side_effect=solve):
+            runner._process(self.uid)
+        self.assertEqual(active,[3,3,3])
+        events=[json.loads(line) for line in (self.work/'timings.jsonl').read_text().splitlines()]
+        self.assertEqual(len(events),7)
+        self.assertEqual(events[-1]['capacity'],3)
+        self.assertIn('cli',events[-1]['phases'])
+
+    def test_quota_from_answer_index_must_not_trigger_fallback(self):
+        from answer_index import prepare_index
+        from model_queue import QuotaExhausted
+        folder=self.folder/'answer'
+        folder.mkdir()
+        (folder/'page-001.png').write_bytes(b'fake')
+        runner=Runner(self.db)
+        self.model.side_effect=None
+        self.model.return_value=Mock(returncode=1,communicate=Mock(return_value=('insufficient_quota','')))
+        with self.assertRaises(QuotaExhausted):
+            prepare_index(self.folder,gate=runner.call_gate)
+        self.assertTrue(runner.call_gate.paused.is_set())
+
+    def test_capacity_and_timeout_policy(self):
+        from model_queue import ModelGate, budget, Throttled, QuotaExhausted
+        from codex_assist import model_failure
+        from early_answers import complete_text
+        gate=ModelGate(threading.Event())
+        for _ in range(3):
+            gate.adjust(None,140,'page')
+        self.assertEqual(gate.limit,3)
+        gate.adjust(None,178,'answer')
+        self.assertEqual(gate.limit,2)
+        gate.adjust(Throttled(),20,'answer')
+        self.assertEqual(gate.limit,1)
+        for _ in range(3):
+            gate.adjust(None,140,'answer')
+        self.assertEqual(gate.limit,2)
+        self.assertIsInstance(model_failure('429 rate limit',1),Throttled)
+        self.assertIsInstance(model_failure("You've hit your usage limit",1),QuotaExhausted)
+        text=dict(stemHtml='<p>小明买了一些苹果和一些香蕉，一共用了多少钱？</p>',
+                  mode='content_only',transcriptionConfidence='high')
+        self.assertTrue(complete_text(text))
+        for change in (dict(continuationPageImage='img'),dict(figureHtml='img'),
+                       dict(mode='paired'),dict(warnings=['公式缺失']),dict(stemHtml='<p>如下图。</p>')):
+            self.assertFalse(complete_text({**text,**change}))
+        self.assertEqual(budget([text],180),210)
+        self.assertEqual(budget([dict(text,figureHtml='img')],180),240)
+        self.assertEqual(budget([{'stemHtml':'<p>计算</p>'}],180),180)
+        with patch.dict('os.environ',{'QUIZ_CODEX_QUESTION_TIMEOUT_SECONDS':'130'}):
+            self.assertEqual(budget([text],130),130)
 
     def test_cache_reuses_only_valid_unchanged_inputs(self):
         self.seed(page_count=1)

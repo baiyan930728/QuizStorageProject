@@ -16,10 +16,6 @@ body:has(.bank-sidebar) {display:flex;min-height:100vh;background:#f8f7f1;color:
 .bank-main h1 {font:40px "Songti SC",serif;}
 .bank-main h2 {font:24px "Songti SC",serif;color:#183b39;}
 .bank-main .toolbar {align-items:center;gap:10px;}
-.bank-main .toolbar a.nav-action {display:inline-flex;align-items:center;justify-content:center;min-height:39px;padding:8px 14px;border-radius:7px;border:1px solid #d8d6c9;background:#fff;color:#31584b;text-decoration:none;white-space:nowrap;font-weight:600;}
-.bank-main .toolbar a.nav-action:hover {background:#edf2e9;}
-.bank-main .toolbar a.upload-action {background:#7d3e56;color:#fff;border-color:#7d3e56;}
-.bank-main .toolbar a.upload-action:hover {background:#693448;}
 .bank-main button {background:#fffefa;transition:background .15s,border-color .15s;}
 .bank-main button:hover {background:#edf2e9;border-color:#aac1b2;}
 .bank-main button.primary {background:#31584b;}
@@ -83,3 +79,45 @@ body:has(.bank-sidebar) {display:flex;min-height:100vh;background:#f8f7f1;color:
 .bank-main{min-width:0}.bank-pager form{flex-wrap:wrap}.bank-pager label{white-space:nowrap}@media(max-width:700px){.bank-main .toolbar input{min-width:0}.bank-pager{gap:8px}.bank-pager #pageLabel{flex-basis:100%;order:-1}}
 
 @media(max-width:700px){.bank-main .toolbar input{flex-basis:100%;width:100%;box-sizing:border-box}}
+
+.bank-main :is(button,input,select,.bank-actions a),.bank-sidebar .side-link {
+  font-family:system-ui,"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+}
+.bank-main .bank-tools {gap:12px;container-type:inline-size}
+.bank-search,.bank-actions {display:flex;gap:8px;align-items:center;min-width:0}
+.bank-search {flex:1 1 370px}
+.bank-actions {flex-wrap:wrap}
+.bank-main .bank-tools :is(a,button,input,select) {
+  box-sizing:border-box;height:40px;padding:0 13px;font-size:14px;line-height:1.4;
+  font-weight:500;color:#27493f;background:#fff;border:1px solid #d3ded7;border-radius:9px;
+}
+.bank-main .bank-tools input {min-width:0;flex:1}
+.bank-search select {width:38%;max-width:225px}
+.bank-main .bank-tools :is(a,button) {
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  white-space:nowrap;text-decoration:none;transition:background .15s,border-color .15s
+}
+.bank-tools svg {flex:none;max-width:16px;max-height:16px}
+.bank-main .bank-tools :is(a,button):hover {background:#edf3ed;border-color:#93ac9d}
+.bank-main .bank-tools .upload-action {background:#773c51;border-color:#773c51;color:white}
+.bank-main .bank-tools .upload-action:hover {background:#613044;border-color:#613044}
+.bank-main .bank-tools #teachLink {color:#215644;background:#ebf3ec;border-color:#cedfd1}
+.bank-main .bank-tools #teachLink:hover {background:#dcece0}
+.bank-main .bank-tools #logout {background:transparent;border-color:transparent;color:#546963}
+.bank-main .bank-tools #logout:hover {background:#f9edef;color:#84374d}
+.bank-tools :focus-visible {outline:2px solid #42765e;outline-offset:2px}
+@container (max-width:1100px) {
+  .bank-search {flex-basis:100%}
+}
+@container (max-width:700px) {
+  .bank-actions {display:grid;width:100%;grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr))}
+}
+@container (max-width:450px) {
+  .bank-search {display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto}
+  .bank-search #search {grid-column:1/-1}
+  .bank-search select {width:100%;max-width:none}
+  .bank-main .bank-actions :is(a,button){padding:0 6px;gap:4px;font-size:13px}
+  .bank-actions {grid-template-columns:repeat(auto-fit,minmax(min(100px,100%),1fr))}
+}
+
+@container (max-width:240px){.bank-actions svg{display:none}}

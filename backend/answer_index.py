@@ -8,6 +8,7 @@ import subprocess
 import hashlib
 
 import page_cache
+from model_queue import QuotaExhausted, PAUSED, quota_error, mark
 from simple_groups import enabled
 from task_pool import terminate_process
 from paper_structure import PaperLayout, paper_key, section_key
@@ -115,13 +116,16 @@ def visual_regions(image, work, page, callback=None, gate=None):
     command = [executable, 'exec', '--ephemeral', '--ignore-user-config', '--ignore-rules', '-c', 'model_reasoning_effort="high"',
         '--sandbox', 'read-only', '--skip-git-repo-check', '-C', str(work.resolve()), '--output-schema', str(SCHEMA),
         '--output-last-message', str(output.resolve()), '--image', str(image.resolve()), '-']
-    with gate if gate is not None else nullcontext():
+    with gate.call("index", work, page) if gate is not None else nullcontext():
+        mark("launch")
         process = subprocess.Popen(command, cwd=work, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding='utf-8', errors='replace', creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
         if callback:
             callback(process)
         try:
+            mark("cli")
             log, _ = process.communicate(prompt, timeout=180)
+            mark("validate")
         except subprocess.TimeoutExpired:
             terminate_process(process)
             process.communicate()
@@ -130,8 +134,10 @@ def visual_regions(image, work, page, callback=None, gate=None):
             if callback:
                 callback(None)
         if process.returncode or not output.exists():
+            if quota_error(log):
+                raise QuotaExhausted(PAUSED)
             raise RuntimeError('答案索引失败，使用整页保底')
-    payload = validate(json.loads(output.read_text(encoding='utf-8')))
+        payload = validate(json.loads(output.read_text(encoding='utf-8')))
     page_cache.save(cache, key, payload)
     return payload
 
@@ -166,6 +172,8 @@ def prepare_index(folder, callback=None, gate=None, progress=None, stop_event=No
                          'number':item['number'],'section':current_section,'parentNumber':item.get('parentNumber',0),'subNumber':item.get('subNumber',0)}
                 found.setdefault(paper_key(item), []).append(entry)
                 previous=entry
+        except QuotaExhausted:
+            raise
         except Exception as error:
             if previous is not None:
                 previous['confidence'] = 'low'

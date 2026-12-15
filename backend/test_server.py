@@ -362,6 +362,42 @@ class ServerTest(unittest.TestCase):
                 "figureHtml": "", "answerHtml": "<math><mn>42</mn></math>",
                 "analysisHtml": "解析", "handwrittenMethod": "算术法", "verification": "复核通过"}
 
+    def test_teaching_admin_preview_and_examples(self):
+        base = '/api/teaching'
+        self.assertEqual(self.call(base,user=None)[0],401)
+        self.assertEqual(self.call(base,user='teacher')[0],403)
+        for route in (base,base+'/preview'):
+            self.assertEqual(self.call(route,'POST',{},user='teacher')[0],403)
+        self.call('/api/batches/import','POST',{'questions':[self.sample(1)]})
+        src = self.call(base+'?source=YW-2-1')[1]
+        self.assertEqual(src['text'],'解析')
+        sample = dict(kind='example',title='结构',sourceId=src['id'],stem=src['stem'],
+                      text=src['text'],keywords='题干',version=0)
+        self.assertEqual(self.call(base,'POST',sample)[0],200)
+        self.assertEqual(self.call(base,'POST',sample)[0],400)
+        self.assertFalse(self.call(base+'/preview','POST',{'id':src['id']})[1]['matches'])
+        self.assertTrue(self.call(base+'/preview','POST',{'stem':'另一个题干'})[1]['matches'])
+        item = self.call(base)[1]['items'][0]
+        self.assertEqual(self.call(base,'POST',{**item,'enabled':False})[0],200)
+        self.assertEqual(self.call(base,'POST',item)[0],400)
+        trial = {'stem':'另一个题干','trialId':item['id']}
+        self.assertTrue(self.call(base+'/preview','POST',trial)[1]['matches'])
+        self.assertFalse(self.call(base+'/preview','POST',{'stem':trial['stem']})[1]['matches'])
+        self.assertEqual(self.call(base+'?history=1')[1],[])
+
+    def test_queue_resume_admin_only(self):
+        from codex_assist import Runner
+        runner = Runner(self.db_path)
+        runner.call_gate.paused.set()
+        self.server.RequestHandlerClass=make_handler(self.db_path,codex_runner=runner)
+        self.assertEqual(self.call('/api/model-queue',user='teacher')[0],403)
+        self.assertEqual(self.call('/api/model-queue/resume','POST',user='teacher')[0],403)
+        self.assertTrue(self.call('/api/model-queue')[1]['paused'])
+        self.assertEqual(self.call('/api/model-queue/resume','POST')[0],400)
+        runner.resume_ready.set()
+        self.assertEqual(self.call('/api/model-queue/resume','POST')[0],200)
+        self.assertFalse(self.call('/api/model-queue')[1]['paused'])
+
     def test_teacher_can_manage_only_own_basket(self):
         self.call('/api/batches/import','POST',{'questions':[self.sample(1)]})
         self.assertEqual(self.call('/api/basket',user=None)[0],401)

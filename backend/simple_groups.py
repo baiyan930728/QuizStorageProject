@@ -60,7 +60,8 @@ def expression(markup):
 
 
 def eligible(draft):
-    return (draft.get('transcriptionConfidence') == 'high'
+    return (draft.get('mode') != 'inline_handwritten'
+            and draft.get('transcriptionConfidence') == 'high'
             and not draft.get('figureHtml') and not draft.get('continuationPageImage')
             and not draft.get('warnings') and not draft.get('singleRetryReason')
             and (draft.get('mode') != 'paired' or draft.get('answerPairConfidence') == 'high')
@@ -69,9 +70,11 @@ def eligible(draft):
 
 def group_drafts(items, get_data=lambda x: x, retry=False):
     try:
-        size = max(1, min(3, int(os.environ.get('QUIZ_CODEX_SIMPLE_GROUP_SIZE', '2'))))
+        size = max(1, min(3, int(os.environ.get('QUIZ_CODEX_SIMPLE_GROUP_SIZE', '1'))))
     except ValueError:
-        size = 2
+        size = 1
+    if size == 1 or retry:
+        return [[item] for item in items]
     groups = []
     for item in items:
         data = get_data(item)

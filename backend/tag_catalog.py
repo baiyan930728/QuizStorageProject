@@ -27,7 +27,8 @@ def load_catalog(db_path=None):
             tag={'name':name,'description':description[:300]}
             if tag_id in references:tag['reference']=references[tag_id]
             catalog[parent].append(tag)
-    return catalog
+    from teaching import attach
+    return attach(catalog, path)
 
 
 def allowed_names(catalog, topic):

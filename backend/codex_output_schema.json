@@ -16,6 +16,22 @@
           "analysisDiagram": {
             "anyOf": [
               {"type": "null"},
+            {
+              "type": "object",
+              "properties": {
+                "route": {"type":"string","enum":["shuttle","handoff"]},
+                "unit": {"type":"string","enum":["份","千米","米"]},
+                "rows": {"type":"array","minItems":2,"maxItems":6,
+                  "items":{"type":"object","properties":{
+                    "name":{"type":"string","maxLength":6},
+                    "before":{"type":"number","minimum":0},
+                    "ride":{"type":"number","minimum":0},
+                    "after":{"type":"number","minimum":0}
+                  },"required":["name","before","ride","after"],"additionalProperties":false}
+                }
+              },
+              "required":["route","unit","rows"],"additionalProperties":false
+            },
               {
                 "type": "object",
                 "properties": {

@@ -9,7 +9,10 @@ import shutil
 import subprocess
 import time
 
+import number_bars
 import page_cache
+import inline_handwriting
+from model_queue import QuotaExhausted, PAUSED, quota_error, mark
 import codex_cli
 from task_pool import completed_tasks, worker_count, terminate_process
 from datetime import datetime, timezone
@@ -47,6 +50,7 @@ def prompt(page: int, ocr: str) -> str:
         "独立计算（5）即使位于下一页页首也必须输出为新题，不能并入计算（4）；不要为了编号连续自行改号。"
         "普通主问题parentNumber=0、subNumber=0；同一主问题下相关的（1）（2）保留在主问题内，不拆开。"
         "只有同一道题的未完文字或图形才作为continuation；continuationSection与continuationNumber填写可确认的原题章节及题号，无法确认填空字符串和0。"
+        "数位题照录原有的方框和上横线。若原卷有横线，用 <mover><mrow>全部数位</mrow><mo>‾</mo></mover>，未知数位用 <mtext>□</mtext>。"
         "每题完整重录题干与公式；方程、分数、比例、代数式、几何符号使用 MathML，文字使用简单 HTML。"
         "题干不能出现方框乱码。若看不清，按原图可辨部分录入并把疑点写在 notes，confidence=low，绝不补造。"
         "给每题一个对应原页图像的比例坐标 box=[左,上,右,下]，0 到 1，包含题号与完整题干但不包含邻题。"
@@ -57,15 +61,20 @@ def prompt(page: int, ocr: str) -> str:
     )
 
 
-def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process_callback=None, *, content_mode=False) -> list[dict]:
+def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process_callback=None, *, content_mode=False, handwritten=False) -> list[dict]:
     work_folder = work_folder.resolve()
     result_file = work_folder / f"page-transcription-{page:03}.json"
     started = time.monotonic()
     from content_intake import prompt as content_prompt, parse as content_parse
     parser = content_parse if content_mode else parse_page
     request_prompt = content_prompt(page, ocr) if content_mode else prompt(page, ocr)
+    schema = SCHEMA
+    if handwritten:
+        schema = inline_handwriting.SCHEMA
+        parser = inline_handwriting.parse
+        request_prompt = inline_handwriting.PAGE_RULE + request_prompt
     cache_file = work_folder / f"page-transcription-{page:03}.cache.json"
-    key = page_cache.fingerprint(page_image, request_prompt, SCHEMA)
+    key = page_cache.fingerprint(page_image, request_prompt, schema)
     data = page_cache.load(cache_file, key)
     cache_hit = data is not None
     if cache_hit:
@@ -78,15 +87,18 @@ def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process
         result_file.unlink(missing_ok=True)
         command = [codex, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                    "-c", 'model_reasoning_effort="high"', "--sandbox", "read-only", "--skip-git-repo-check",
-                   "-C", str(work_folder), "--output-schema", str(SCHEMA), "--output-last-message", str(result_file),
+                   "-C", str(work_folder), "--output-schema", str(schema), "--output-last-message", str(result_file),
                    "--image", str(page_image.resolve()), "-"]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        mark("launch")
         process = codex_cli.popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    text=True, encoding="utf-8", errors="replace", cwd=work_folder, creationflags=flags)
         if process_callback:
             process_callback(process)
         try:
+            mark("cli")
             log, _ = process.communicate(request_prompt, timeout=900)
+            mark("validate")
         except subprocess.TimeoutExpired:
             terminate_process(process)
             process.communicate()
@@ -95,8 +107,12 @@ def transcribe(page_image: Path, ocr: str, page: int, work_folder: Path, process
             if process_callback:
                 process_callback(None)
         if process.returncode or not result_file.is_file():
+            if quota_error(log):
+                raise QuotaExhausted(PAUSED)
             raise RuntimeError("逐页切题失败：" + re.sub(r"\s+", " ", log[-600:])[:300])
         data = json.loads(result_file.read_text(encoding="utf-8"))
+    if cache_hit:
+        mark("cache")
     output = parser(data)
     page_cache.save(cache_file, key, data)
     if cache_hit:
@@ -295,6 +311,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
         upload = db.execute("SELECT * FROM uploads WHERE id=?", (upload_id,)).fetchone()
         old_rows = db.execute("SELECT * FROM drafts WHERE upload_id=? ORDER BY ordinal", (upload_id,)).fetchall()
     content_mode = upload["mode"] == "content_only"
+    handwritten = upload["mode"] == inline_handwriting.MODE
     if upload["file_ext"] == ".docx":
         return 0  # An extracted embedded picture is not the whole Word page.
     if any(r["status"] == "已入库" or json.loads(r["data_json"]).get("reviewed") for r in old_rows):
@@ -318,7 +335,9 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
     def recognize(item):
         page_number, image = item
         ocr = "\n".join(d.get("rawText", "") for d in old_data if d.get("page") == page_number)
-        with call_gate if call_gate is not None else nullcontext():
+        with call_gate.call("page", work, page_number) if call_gate is not None else nullcontext():
+            if handwritten:
+                return transcribe(image, ocr, page_number, work, process_callback, handwritten=True)
             if content_mode:
                 return transcribe(image, ocr, page_number, work, process_callback, content_mode=True)
             return transcribe(image, ocr, page_number, work, process_callback)
@@ -327,6 +346,18 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
         nonlocal current_section
         expanded = []
         for item in questions:
+            if handwritten and item.get("handwritingOnly"):
+                if not new_data:
+                    raise ValueError("首页只有手写续解，无法确认所属试题")
+                previous = new_data[-1]
+                target = item.get("continuationNumber")
+                if ((target and target != previous.get("printedNumber", previous["number"]))
+                        or (item.get("section") and section_key(item["section"]) != section_key(previous.get("section", "")))):
+                    previous["warnings"].append(f"第{page_number}页手写续解归属不明，未拼接，请核对原卷")
+                else:
+                    previous["warnings"].append(f"第{page_number}页有手写续解，请核对归属")
+                    inline_handwriting.attach(previous, item, folder, image, page_number, len(pages), upload_id, len(new_data))
+                continue
             if content_mode:
                 expanded.append(item)
                 continue
@@ -362,6 +393,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
                     if not _render_pdf_crop(folder / "original.pdf", page_number, len(pages), item["box"], continuation_crop):
                         _crop(image, item["box"], continuation_crop)
                     _append_crop(folder / Path(previous["questionCropImage"]).name, continuation_crop)
+                    if handwritten:
+                        inline_handwriting.attach(previous, item, folder, image, page_number, len(pages), upload_id, len(new_data))
                     attach_continuation_figure(previous, item, folder, image, page_number, len(pages), upload_id, len(new_data))
                     continue
             fields=identity_fields({**item,'printedNumber':0 if item.get('unnumbered') else number})
@@ -391,8 +424,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
                 warnings.append("逐页识别需对照原卷核对：" + item["notes"][:120])
             if figure_html:
                 warnings.append("题图为原卷裁剪；请核对点名、符号和图形关系")
-            if "□" in item["stemHtml"] or "�" in item["stemHtml"]:
-                warnings.append("公式仍有无法辨认字形，暂勿入库")
+            if number_bars.unreadable(item["stemHtml"]):
+                warnings.append(number_bars.WARNING)
             new_data.append({"number": number, "page": page_number, "mode": upload["mode"],
                              "rawText": re.sub(r"<[^>]+>", "", html.unescape(item["stemHtml"])),
                              "stemHtml": item["stemHtml"], "figureHtml": figure_html,
@@ -410,6 +443,8 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             new_data[-1]["transcriptionVersion"] = 1
             new_data[-1].update(fields)
             new_data[-1]["transcriptionConfidence"] = item["confidence"]
+            if handwritten:
+                inline_handwriting.attach(new_data[-1], item, folder, image, page_number, len(pages), upload_id, len(new_data))
             if reference_index:
                 from answer_index import attach_reference
                 try:
@@ -422,7 +457,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
     concurrency = worker_count("PAGE")
     if progress:
         progress(f"逐页识别题目 0/{len(pages)}（最多 {concurrency} 页并行）")
-    for (page_number, image), questions, error in completed_tasks(enumerate(pages, 1), recognize, concurrency, stop_event):
+    for (page_number, image), questions, error in completed_tasks(enumerate(pages, 1), recognize, concurrency, stop_event, getattr(call_gate, "paused", None)):
         if error:
             failures.append((page_number, str(error)))
         else:
@@ -431,7 +466,7 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             assemble_page(next_page, pages[next_page-1], results[next_page])
             # Last question waits for the next page, including image-only continuations.
             safe_count = len(new_data) - (1 if next_page < len(pages) else 0)
-            if on_ready and safe_count > emitted:
+            if on_ready and safe_count > emitted and next_page < len(pages) and not failures:
                 try:
                     on_ready(new_data[emitted:safe_count])
                 except Exception:
@@ -439,9 +474,11 @@ def rebuild_upload(db_path: Path, upload_id: str, progress=None, process_callbac
             emitted = max(emitted, safe_count)
             next_page += 1
         if progress:
-            progress(f"逐页识别题目 {len(results)+len(failures)}/{len(pages)}（成功 {len(results)} 页，失败 {len(failures)} 页；完整简单题提前解析）")
+            progress(f"逐页识别题目 {len(results)+len(failures)}/{len(pages)}（成功 {len(results)} 页，失败 {len(failures)} 页；完整题提前解析）")
     if stop_event is not None and stop_event.is_set():
         raise InterruptedError("逐页识别已暂停；合格页面已缓存")
+    if call_gate is not None and call_gate.paused.is_set():
+        raise QuotaExhausted(PAUSED)
     if failures:
         details = "；".join(f"第 {page} 页：{error}" for page, error in sorted(failures))
         raise ValueError(f"{len(failures)} 页识别失败，{len(results)} 页成功结果已保留；重试仅补失败或已失效页。" + details)
