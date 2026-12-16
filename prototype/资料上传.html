@@ -112,5 +112,32 @@ let cropDraftId=null,cropStart=null,cropRange=null;const cropWrap=$('cropWrap');
 $('reviewAll').onclick=async()=>{if(!current||me.role!=='admin')return;const button=$('reviewAll');button.disabled=true;$('reviewState').textContent='正在保存并审核本批题目…';try{for(const draft of drafts.filter(d=>d.status!=='已入库'))await saveDraft(draft.id);const result=await api('/api/uploads/'+current.id+'/review-all',{method:'POST'});drafts=await api('/api/uploads/'+current.id+'/drafts');renderDrafts();$('reviewState').textContent=`本次审核通过 ${result.reviewed} 题；已审核 ${result.alreadyReviewed} 题`;}catch(err){$('reviewState').textContent='批量审核未完成：'+err.message}finally{button.disabled=false}};
 $('publishAll').onclick=async()=>{try{const edits=drafts.filter(d=>d.status!=='已入库').map(d=>({id:d.id,body:draftChanges(document.querySelector(`.draft[data-id="${d.id}"]`))}));for(const edit of edits){const updated=await api('/api/drafts/'+edit.id,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(edit.body)});drafts=drafts.map(d=>d.id===edit.id?updated:d)}const result=await api('/api/uploads/'+current.id+'/publish',{method:'POST'});drafts=await api('/api/uploads/'+current.id+'/drafts');renderDrafts();await loadUploads();$('reviewState').textContent=`本次入库 ${result.inserted} 题`}catch(err){alert('入库未完成：'+err.message)}};
 if(new URLSearchParams(location.search).get('entry')==='content')$('uploadKind').value='content';syncUploadKind();
-start().catch(e=>{$('uploads').textContent=e.message});
+start().then(()=>{if(me.role==='admin')watchCloudSync()}).catch(e=>{$('uploads').textContent=e.message});
+function watchCloudSync(){
+  const box=document.createElement('div');
+  box.id='cloudSync';
+  box.hidden=true;
+  box.innerHTML='<strong>云端同步</strong>　<span role="status"></span> <button type="button" hidden>重试同步</button><div class="muted"></div>';
+  $('uploadTotals').after(box);
+  const retry=box.querySelector('button'), summary=box.querySelector('span'), issues=box.querySelector('div');
+  async function update(manual=false){
+    if(!manual&&document.hidden)return;
+    retry.disabled=true;
+    try{
+      const x=manual?await api('/api/cloud-sync/retry',{method:'POST'}):await api('/api/cloud-sync');
+      box.hidden=!x.enabled;
+      if(!x.enabled)return;
+      const pending=x.total-x.completed-x.failed;
+      summary.textContent='已同步 '+x.questions+' 题 · '+pending+' 批待同步 · '+x.failed+' 批待重试';
+      retry.hidden=!x.failed;
+      issues.textContent=x.failures.map(row=>row.title+'（'+row.error+'）').join('、');
+      if(x.failed)issues.textContent+='。已保留本地结果，稍后自动重试。';
+    }catch(e){
+      if(!box.hidden)summary.textContent='暂时无法获取状态，稍后刷新';
+    }finally{retry.disabled=false}
+  }
+  retry.onclick=()=>update(true);
+  update();
+  setInterval(()=>update(),8000);
+}
 </script></body></html>

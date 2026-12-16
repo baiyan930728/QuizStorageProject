@@ -60,7 +60,7 @@ def vector(node):
     return 'data:image/svg+xml;base64,' + encoded(etree.tostring(node, with_tail=False, encoding='utf-8'))
 
 
-def clean(fragment, root, batch):
+def clean(fragment, root, batch, *, image_loader=local_image):
     if not fragment.strip():
         return ''
     wrapper = markup.fragment_fromstring(fragment, create_parent='div')
@@ -68,7 +68,7 @@ def clean(fragment, root, batch):
         if not isinstance(node.tag, str):
             node.getparent().remove(node)
         elif node.tag in ('img','svg'):
-            src = vector(node) if node.tag == 'svg' else local_image(node.get('src',''), root, batch)
+            src = vector(node) if node.tag == 'svg' else image_loader(node.get('src',''), root, batch)
             tail = node.tail
             node.clear()
             node.tail, node.tag = tail, 'img'

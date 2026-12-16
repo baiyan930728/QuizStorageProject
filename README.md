@@ -2,6 +2,51 @@
 
 小学奥数题库与考试报告系统。现有原型已接入第一版 Python/SQLite 题库服务。
 
+## 本地管理与云端教师端
+
+原有 `启动服务.cmd` 继续运行本地服务，负责录入、识别、解析、教研和审核。新入口 `backend/cloud_server.py` 复用经典版页面、分页查询和组卷功能，仅供教师登录。云端只有教师账号和个人题目篮，只有已入库题目可写入云端题表。云端没有录题、草稿、修改记录、原卷下载、账号管理或模型任务接口，也不启动 Codex。题图须与可见题目关联，并使用独立目录中的文件。
+
+在项目根目录使用以下命令可在本机试运行一个独立的空库。首次创建教师账号时按提示输入至少 12 位密码。
+
+```powershell
+python backend/cloud_server.py init --state work/teacher-demo
+python backend/cloud_server.py add-teacher --state work/teacher-demo --user teacher
+python backend/cloud_server.py serve --state work/teacher-demo
+```
+
+教师端仅监听 `127.0.0.1:8081`，数据库为 `<state>/data/cloud.sqlite3`。不要把本地项目根目录用作云端运行目录。用 `set-password` 替换 `add-teacher` 可重置密码并注销该账号的现有会话。试运行不会导入本地账号、题目或原卷。对外发布前还需配置服务进程、HTTPS 反向代理和登录限流。PDF 预览及部分复杂 Word 图形需要可执行的 Chromium 或 Chrome。
+
+### 审核入库与同步
+
+启用同步后，管理员在本地资料上传页确认入库，本地事务同时记录待同步批次。在本地服务运行期间，后台单独通过 SSH 将发生变化的批次发送至教师库，不阻塞录入或触发模型。云端按稳定题目 ID 更新，保留个人题目篮。重新标记为待审核会撤回该题，删除批次会在云端隐藏该批次。已删除的批次数据与历史图片仍可能留在磁盘。只传题目展示字段、标签、题号、批次信息及引用的题图，不同步原卷、草稿、教研内容、账号、历史版本或登录密钥。
+
+管理员在「资料上传 → 云端同步」查看失败原因或点击「重试同步」。首次失败约 30 秒后重试，间隔逐步增加，最长 30 分钟。断电后未确认的同步记录保存在本机，下一次启动本地服务时继续发送。此机制独立于需要手动恢复的识题和解析任务。Windows 运维窗口「检查连接 → 核对同步」可比对双方的批次回执、版本、题数并检查云端题图。
+
+首次配置使用已验证主机密钥的 `quizdeploy` 账号，要求它可写 `/opt/quizstorage/app/teacher`、`data` 和 `backups/teacher`。在 Windows 项目根目录执行 `python deployment/publish.py install` 可部署私有代码版本并初始化独立库，不自动开放网站。首次执行 `python deployment/publish.py enable` 会备份本地库到 `work/cloud-setup/` 并将全部已入库且未隐藏的批次加入队列。重启本地服务后生效。命令行的 `status` 用于查看队列，`audit` 用于远端核对，`drain` 用于本地服务停止时一次性发送已到期的任务。云端绑定首个同步库的标识，请勿在两台电脑上同时使用同一个本地库副本推送。
+
+Windows 运维工具 `启动云端运维.cmd` 通过本机专用 SSH 密钥按需连接。首次配置需使用可信终端返回的服务器公钥。通过连接检查后，点击「验证教师端」可将列明的程序文件与模拟数据测试脚本临时传入已授权服务器，使用内部地址验证权限、筛选、配图、题目篮和普通 Word 导出。命令行等价操作为 `python deployment/verify_teacher.py`。测试结束时清理临时目录，不会启动常驻服务。另一个「上传并校验依赖包」按钮只暂存经过校验的 Linux 依赖包。
+
+### Windows 启停与手动同步
+
+双击项目根目录的 `启动云端运维.cmd`。配置过专用密钥和服务器公钥的电脑可直接操作，无须先启动本地题库。窗口上方显示操作结果，下方显示详情或失败原因。
+
+- 「启动云端项目」启动 `quiz-teacher.service` 并通过内部代理检查教师端。「查看运行状态」只检查，不改变服务。已运行时再次启动不会重启进程。
+- 「关闭云端项目」需确认。工具会核对服务状态并检查应用端口是否已释放。ECS、Nginx 和 SSH 继续运行，自动同步和开机自启设置不变。若连接中断，点「查看运行状态」确认结果。
+- 「手动同步到云端」按批次发送待同步变更，包括还在等待重试的批次。单批失败后继续处理其余批次。结束时核对云端回执、题数、配图及数据库完整性。未确认的变更保留在本地。没有变更时只做核对。命令行等价操作为 `python deployment/publish.py sync`。
+- 「核对同步」只检查。两个同步按钮均不覆盖云端数据库，不传输程序代码。关闭教师端后仍可通过 SSH 同步。
+
+新服务器需由管理员使用 `visudo -f /etc/sudoers.d/quiz-teacher-control` 单独授权以下两条固定命令。日常运行无需输入 root 密码。
+
+```sudoers
+quizdeploy ALL=(root) NOPASSWD: /usr/bin/systemctl start quiz-teacher.service, /usr/bin/systemctl stop quiz-teacher.service
+```
+
+### 教师账号与内部试运行
+
+在 Windows 上启动云端运维工具，点击「检查连接 → 教师账号」后，可新建教师或重置密码。输入两次相同的密码（12 至 256 个字符）。密码通过 SSH 的标准输入传递，不写入启动命令。重置会注销该教师原有的云端会话。请为每位教师单独建号，以便区分个人题目篮。
+
+`deployment/teacher-service.sh` 用于这台 Ubuntu 24.04 服务器的首次内部部署。它依赖已校验的 Chrome 安装包、已授权的题库目录和空白的 Nginx 配置。由管理员在 Workbench 核对脚本和安装包校验值后执行。教师服务以 `quizdeploy` 运行，应用监听 `127.0.0.1:8081`，Nginx 在 `127.0.0.1:8082` 代理应用，并对登录与导出限流。内部试运行不提供公网网址。正式上线需另外核对域名、备案、HTTPS 和安全组，不能把管理员服务或这两个内部端口直接映射到公网。
+
 ## 运行题库服务
 
 需要 Python 3.11 或更新版本。首次运行先在仓库根目录安装依赖：`python -m pip install -r requirements.txt`。PDF 与照片识别还需命令行可调用 `pdftotext`、`ocrmypdf`、`tesseract`，并安装 Tesseract 的 `chi_sim` 和 `eng` 语言包。

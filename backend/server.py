@@ -91,6 +91,8 @@ def database(db_path: Path):
 
 
 def initialize(db: sqlite3.Connection) -> None:
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cloud_metadata'").fetchone():
+        raise ValueError("本地服务不能使用云端教师库")
     db.executescript("""
     CREATE TABLE IF NOT EXISTS users (
       username TEXT PRIMARY KEY, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','teacher'))
@@ -416,7 +418,8 @@ def publish_drafts(db: sqlite3.Connection, rows: list[sqlite3.Row], actor: str) 
 
 
 def make_handler(db_path: Path, control_token: str | None = None, codex_runner: CodexRunner | None = None,
-                 codex_enabled: bool = False):
+                 codex_enabled: bool = False, *, session_cookie="quiz_session",
+                 allow_basic=True, worksheet_root=None):
     runner_lock = threading.Lock()
 
     def ensure_runner():
@@ -450,7 +453,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
             try:
                 cookies = SimpleCookie()
                 cookies.load(self.headers.get("Cookie", ""))
-                token = cookies["quiz_session"].value if "quiz_session" in cookies else ""
+                token = cookies[session_cookie].value if session_cookie in cookies else ""
                 if token:
                     session = db.execute("SELECT * FROM sessions WHERE token_hash=? AND expires_at>?", (hashlib.sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
                     if session:
@@ -460,6 +463,8 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                             return row
             except (ValueError, KeyError):
                 pass
+            if not allow_basic:
+                return None
             header = self.headers.get("Authorization", "")
             try:
                 scheme, encoded = header.split(" ", 1)
@@ -548,6 +553,11 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         return self.respond(200, result)
                     except ValueError as error:
                         return self.respond(400, {"error":str(error)})
+                if url.path == "/api/cloud-sync":
+                    if actor["role"] != "admin":
+                        return self.respond(403, {"error": "需要管理员权限"})
+                    import cloud_sync
+                    return self.respond(200, cloud_sync.status(db))
                 if url.path == "/api/model-queue":
                     if actor["role"] != "admin":
                         return self.respond(403, {"error": "需要管理员权限"})
@@ -683,6 +693,18 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
             path = urlparse(self.path).path
+            if path == "/api/cloud-sync/retry":
+                import cloud_sync
+                with database(db_path) as db:
+                    actor = self.authenticate(db)
+                    if not actor:
+                        return self.respond(401, {"error": "请先登录"})
+                    if actor["role"] != "admin" or not self.csrf_ok():
+                        return self.respond(403, {"error": "需要管理员权限或重新登录"})
+                    if cloud_sync.enabled(db):
+                        db.execute("UPDATE cloud_outbox SET due=0,error='' WHERE sent<revision AND error!=''")
+                        db.commit()
+                    return self.respond(200, cloud_sync.status(db))
             if path in ("/api/teaching", "/api/teaching/preview"):
                 try:
                     with database(db_path) as db:
@@ -717,7 +739,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         state = basket.read(db, actor['username'], full=True)
                         basket.check_revision(state, body)
                     # Do not hold a SQLite transaction or write an upload asset while rendering.
-                    result = basket.export(state, ROOT, path.rsplit('/', 1)[1])
+                    result = basket.export(state, worksheet_root or ROOT, path.rsplit('/', 1)[1])
                 except basket.Conflict as error:
                     return self.respond(409, {"error": str(error)})
                 except (ValueError, RuntimeError) as error:
@@ -747,7 +769,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                         db.execute("DELETE FROM sessions WHERE expires_at<=?", (int(time.time()),))
                         db.execute("INSERT INTO sessions VALUES (?,?,?,?)", (hashlib.sha256(token.encode()).hexdigest(), username, csrf, int(time.time()) + SESSION_SECONDS))
                         db.commit()
-                    cookie = f"quiz_session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}"
+                    cookie = f"{session_cookie}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_SECONDS}"
                     if self.headers.get("X-Forwarded-Proto") == "https":
                         cookie += "; Secure"
                     return self.respond(200, {"username": username, "role": row["role"]}, cookie)
@@ -763,7 +785,7 @@ def make_handler(db_path: Path, control_token: str | None = None, codex_runner: 
                     if self.session:
                         db.execute("DELETE FROM sessions WHERE token_hash=?", (self.session["token_hash"],))
                         db.commit()
-                return self.respond(200, {"ok": True}, "quiz_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+                return self.respond(200, {"ok": True}, f"{session_cookie}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
             if path == "/api/users" or path == "/api/source-labels" or path == "/api/uploads" or path.endswith("/publish") or path.endswith("/suggest") or path.endswith("/crop") or path.endswith("/codex") or path.endswith("/answer-pdf") or path.endswith("/review-all") or path.endswith("/recheck") or path == "/api/model-queue/resume":
                 with database(db_path) as db:
                     actor = self.authenticate(db)
@@ -1339,10 +1361,14 @@ def main():
         codex_runner.start()
     server = ThreadingHTTPServer((args.host, args.port), make_handler(args.db, args.control_token, codex_runner,
                                                                codex_enabled=args.codex_assist))
+    import cloud_sync
+    stop_sync = cloud_sync.start(args.db)
     print(f"QuizStorage: http://{args.host}:{args.port}/")
     try:
         server.serve_forever()
     finally:
+        if stop_sync is not None:
+            stop_sync.set()
         server.server_close()
         if codex_runner:
             codex_runner.stop()

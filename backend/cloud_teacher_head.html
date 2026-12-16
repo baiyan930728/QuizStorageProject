@@ -1,0 +1,24 @@
+<link rel="icon" href="data:,">
+<style>
+/* Only the cloud entry point includes these presentation rules. */
+.bank-actions a,
+.bank-sidebar .side-link:not([href="题库管理.html"]),
+.bank-sidebar .side-link:not(.active),
+[data-history],
+.solution-row:has(.original-location) { display: none !important; }
+</style>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  if (document.getElementById('login')) {
+    document.title = '教师登录 · 云端题库';
+    document.querySelector('#login h2').textContent = '登录云端题库';
+    document.querySelector('#login .muted').textContent = '使用云端教师账号登录，查找题目、查看解析和组卷。';
+    document.getElementById('username').placeholder = '教师账号';
+    document.getElementById('submit').textContent = '登录题库';
+    return;
+  }
+  document.title = '真题题库 · 云端教师端';
+  document.querySelector('.bank-main .card .muted').textContent = '按知识点、难度或来源查找已审核的题目，加入个人题目篮后即可组卷。';
+  document.querySelector('.bank-breadcrumb').textContent = '云端教师工作台　 /　 真题题库';
+});
+</script>

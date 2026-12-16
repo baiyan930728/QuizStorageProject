@@ -15,6 +15,19 @@ from server import database, initialize, make_handler, password_hash
 
 
 class ServerTest(unittest.TestCase):
+    def test_sync_only_for_local_admin(self):
+        import cloud_sync
+        with database(self.db_path) as db:
+            cloud_sync.enable(db)
+        self.assertEqual(self.call('/api/cloud-sync', user='teacher')[0], 403)
+        self.assertEqual(self.call('/api/cloud-sync/retry','POST',user='teacher')[0], 403)
+        self.assertEqual(self.call('/api/cloud-sync/retry','POST',user=None)[0], 401)
+        self.assertEqual(self.call('/api/batches/import','POST',{'questions':[self.sample(3)]})[0], 200)
+        with database(self.db_path) as db:
+            db.execute("UPDATE cloud_outbox SET error='offline',due=500")
+        self.assertEqual(self.call('/api/cloud-sync')[1]['failed'], 1)
+        self.assertEqual(self.call('/api/cloud-sync/retry','POST')[1]['failed'], 0)
+
     def test_batch_timing_is_exposed_without_using_upload_age(self):
         from job_timing import begin, end
         with patch('server.ROOT',Path(self.tmp.name)):
